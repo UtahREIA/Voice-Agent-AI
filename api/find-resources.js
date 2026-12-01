@@ -549,10 +549,23 @@ export default async function handler(req, res) {
       const specialty = clean(VENDOR_MATCH_TEXT_COLS.flatMap(c => String(v[c] || '').split(',')));
       const attorneySub = clean(asArray(v.attorney_subclass));
       const loanProducts = clean(asArray(v.loan_product));
+      // loan_product carries no role of its own, so a product tagged on a hard money
+      // lender would otherwise match a "mortgage broker" request. Bug (2026-11-24):
+      // an FHA/VA mortgage-broker ask returned Bridge Loan TESTING, a hard money
+      // lender wrongly tagged fha/va, and Lani called it a mortgage broker. Tie each
+      // loan product to the vendor's actual lender kind (mortgage_broker -> broker,
+      // hard money / private lender -> lender) so roleOk gates it: a "mortgage broker"
+      // request now drops hard-money lenders. A request with no role word still
+      // matches (closest fit), and brokers are unaffected (none carry fha/va today).
+      const funding = clean(asArray(v.funding_financial));
+      const lenderRoleWord = funding.includes('mortgage_broker') ? 'broker'
+        : funding.some(t => /lender|lending|money/.test(t)) ? 'lender'
+        : funding.some(t => /broker/.test(t)) ? 'broker'
+        : '';
       const subtypeVals = [
         ...specialty.filter(t => !PARENT_TOKENS.has(t)).map(t => t + ' contractor'),
         ...attorneySub.filter(t => !PARENT_TOKENS.has(t)).map(t => t + ' attorney'),
-        ...loanProducts.filter(t => !PARENT_TOKENS.has(t))
+        ...loanProducts.filter(t => !PARENT_TOKENS.has(t)).map(t => lenderRoleWord ? (t + ' ' + lenderRoleWord) : t)
       ];
       // attorney_subclass and loan_product are sub-types (matched above with their
       // parent role), so they are not counted again as untagged category values.
