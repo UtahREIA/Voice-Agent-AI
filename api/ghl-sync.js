@@ -1081,7 +1081,28 @@ export default async function handler(req, res) {
       for (const t of ['Vendor Pending Review', 'va-vendor-enroll']) {
         if (!ghlPayload.tags.includes(t)) ghlPayload.tags.push(t);
       }
-      console.log('Both caller — added vendor fields + Vendor Pending Review/va-vendor-enroll tags to investor payload');
+      console.log('Both caller - added vendor fields + Vendor Pending Review/va-vendor-enroll tags to investor payload');
+    }
+
+    // --- Personalized 7-day check-in (hybrid, see docs/lani-v2/LANI-V2-FOLLOW-UP-SPEC.md) ---
+    // Compose the check-in message now, from this call's own recommendation, and hand it to
+    // GHL. A GHL workflow waits 7 days then sends this string verbatim (it writes it to the
+    // "Voice Agent Checkin Message" TEXT field from the webhook payload). Only complete calls
+    // that got a real recommendation are queued (callComplete already gated the webhook, so a
+    // no-match or abrupt call never reaches here with hasAnyMatch true). va-checkin-queued is
+    // the workflow's entry condition.
+    // NOTE: the wording below is a PLACEHOLDER. Final copy is Harmonie's (chat 5). The field +
+    // 7-day wait/send step are built in GHL (David), so this is inert until that exists.
+    const checkinRec = String(recommendedNextStep || '').trim();
+    if (hasAnyMatch && checkinRec) {
+      const checkinFirst = firstName || String(callerName || '').trim().split(/\s+/)[0] || 'there';
+      const checkinSituation = String(strategiesArray[0] || blocker || investorStage || 'your investing goals').trim();
+      ghlPayload.checkinMessage =
+        'Aloha ' + checkinFirst + ', it is Lani at Utah REIA. When we spoke you were focused on '
+        + checkinSituation + ', and I suggested ' + checkinRec
+        + '. How did that go? Reply here and I can point you to the next step.';
+      if (!ghlPayload.tags.includes('va-checkin-queued')) ghlPayload.tags.push('va-checkin-queued');
+      console.log('7-day check-in queued for', checkinFirst);
     }
 
     console.log('GHL payload:', JSON.stringify(ghlPayload));
