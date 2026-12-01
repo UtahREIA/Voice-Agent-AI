@@ -433,6 +433,26 @@ export default async function handler(req, res) {
       structured.tier === 'vendor_enroll' ||
       (/vendor|service provider|provider/.test(profileTypeRaw) && !/investor/.test(profileTypeRaw));
 
+    // A "both" caller is an investor who ALSO enrolled as a vendor on this same call.
+    // They must run the investor pipeline (so they get matched + the investor follow-up)
+    // AND be put in front of the team for vendor vetting. Detect it from profileType
+    // ("both", or vendor+investor together) or from any vendor structured output being
+    // filled on a non-vendor call. Used below to (a) keep their vendor fields instead of
+    // clearing them and (b) add the vendor answers + review tags to the GHL webhook.
+    const vendorOutputsPresent = !!(
+      (structured.vendorServiceType || structured.vendor_service_type) ||
+      (structured.vendorInvestorTypes || structured.vendor_investor_types) ||
+      (structured.vendorMarket || structured.vendor_market) ||
+      (structured.vendorReiaConnection || structured.vendor_reia_connection) ||
+      (structured.vendorEnrollmentInterest || structured.vendor_enrollment_interest) ||
+      (structured.vendorFollowUpPreference || structured.vendor_follow_up_preference)
+    );
+    const isBothCaller = !isVendorCaller && (
+      /both/.test(profileTypeRaw) ||
+      (/vendor|service provider|provider/.test(profileTypeRaw) && /investor/.test(profileTypeRaw)) ||
+      vendorOutputsPresent
+    );
+
     if (isVendorCaller) {
       console.log('Vendor caller detected — running vendor enrollment fork, skipping investor pipeline');
 
@@ -1043,6 +1063,27 @@ export default async function handler(req, res) {
       ].filter(Boolean)
     };
 
+    // Both-caller: carry the caller's own vendor-enrollment answers and the vendor
+    // review tags on the SAME investor webhook, so the GHL workflow runs the investor
+    // follow-up AND notifies the team to vet them as a vendor. Keys match the vendor
+    // fork payload so the workflow reads them the same way. (Bug: both vendor+investor
+    // callers were sent down the investor-only path and lost their vendor details.)
+    if (isBothCaller) {
+      ghlPayload.profileType = 'Both';
+      ghlPayload.whatDescribesYou = 'Both';
+      ghlPayload.vendorServiceType        = structured.vendorServiceType        || structured.vendor_service_type        || '';
+      ghlPayload.vendorInvestorTypes      = structured.vendorInvestorTypes      || structured.vendor_investor_types      || '';
+      ghlPayload.vendorMarket             = structured.vendorMarket             || structured.vendor_market             || '';
+      ghlPayload.vendorReiaConnection     = structured.vendorReiaConnection     || structured.vendor_reia_connection     || '';
+      ghlPayload.vendorEnrollmentInterest = structured.vendorEnrollmentInterest || structured.vendor_enrollment_interest || '';
+      ghlPayload.vendorFollowUpPreference = structured.vendorFollowUpPreference || structured.vendor_follow_up_preference || '';
+      ghlPayload.vendorSummary            = (structured.stackSummary || summary || '').slice(0, 500);
+      for (const t of ['Vendor Pending Review', 'va-vendor-enroll']) {
+        if (!ghlPayload.tags.includes(t)) ghlPayload.tags.push(t);
+      }
+      console.log('Both caller — added vendor fields + Vendor Pending Review/va-vendor-enroll tags to investor payload');
+    }
+
     console.log('GHL payload:', JSON.stringify(ghlPayload));
 
     // --- STEP 4: Send payload to GHL inbound webhook ---
@@ -1190,7 +1231,7 @@ export default async function handler(req, res) {
     // Cross-door detection: check if this investor has prior vendor calls.
     // Runs BEFORE STEP 6 so resolvedProfileType is available for the GHL v2 update,
     // and BEFORE STEP 7 so the voice_agent_calls INSERT writes the correct value once.
-    let resolvedProfileType = profileType;
+    let resolvedProfileType = isBothCaller ? 'Both' : profileType;
     // Fullest name this phone has given on a past call (see STEP 7 caller_name).
     let priorFullName = '';
     if (SUPABASE_URL && SUPABASE_KEY && effectivePhone) {
@@ -1455,6 +1496,14 @@ export default async function handler(req, res) {
           // writes empty strings to the seven Voice Agent Vendor fields (no empty
           // filter) so every non-vendor call resets them. isVendorCaller was already
           // false to reach this block, so this only runs for investors.
+          //
+          // EXCEPTION: a "both" caller (investor who also enrolled as a vendor on this
+          // same call) must KEEP their vendor fields so the team can vet them, so skip
+          // the clear for them. The other half of the fix adds the vendor answers + the
+          // Vendor Pending Review / va-vendor-enroll tags to the webhook payload.
+          if (isBothCaller) {
+            console.log('Both caller — keeping vendor fields, skipping stale-vendor clear');
+          } else {
           try {
             const clearResp = await fetch(
               `https://services.leadconnectorhq.com/contacts/${contact.id}`,
@@ -1482,6 +1531,7 @@ export default async function handler(req, res) {
           } catch(e) {
             console.error('GHL v2 vendor field clear error:', e.message);
           }
+          } // end non-both-caller stale vendor field clear
         } else {
           console.log('GHL v2 contact not found for phone:', effectivePhone);
         }
