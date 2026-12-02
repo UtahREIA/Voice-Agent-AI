@@ -183,6 +183,80 @@ export default async function handler(req, res) {
     };
   }
 
+  // --- 868: returning-caller recall (cases A to D, locked spec row 862) ---
+  // A short, speakable phrase for what a (possibly cut-short) call was about,
+  // used in "...where we were talking about [topic]". Prefer the captured
+  // strategy, then the blocker. Empty means nothing usable was captured, which
+  // is what separates case D from case C.
+  const STRATEGY_TOPIC = {
+    'fix__flip': 'fixing and flipping', 'fix_and_flip': 'fixing and flipping',
+    'buy__hold__rentals': 'buy and hold rentals', 'buy_and_hold': 'buy and hold rentals',
+    'brrrr': 'the BRRRR strategy', 'short_term_rental': 'short term rentals',
+    'wholesaling': 'wholesaling', 'wholesale': 'wholesaling',
+    'notes__lending': 'notes and lending', 'commercial': 'commercial investing',
+    'creative_financing': 'creative financing', 'raising_capital': 'raising capital',
+    'passive_investments': 'passive investing', 'syndication__funds': 'syndications',
+    'syndications__funds': 'syndications', 'land__entitlement': 'land and entitlement',
+    'house_hacking': 'house hacking', 'tax_deeds_and_liens': 'tax deeds and liens',
+    'outofstate_investing': 'out of state investing',
+    'midterm__coliving_rentals': 'mid term and co-living rentals', 'development': 'development'
+  };
+  const BLOCKER_TOPIC = {
+    capital: 'funding', funding: 'funding', deals: 'finding deals',
+    team: 'building your team', contractors: 'finding contractors', legal: 'the legal side'
+  };
+  function callTopic(s) {
+    if (!s) return '';
+    let strat = s.strategies;
+    if (Array.isArray(strat)) strat = strat.filter(Boolean)[0];
+    else if (typeof strat === 'string') strat = strat.split(',')[0].trim();
+    const st = (strat || '').toLowerCase();
+    if (st && STRATEGY_TOPIC[st]) return STRATEGY_TOPIC[st];
+    if (st) return st.replace(/__/g, ' ').replace(/_/g, ' ').trim();
+    const bl = (s.blocker || '').toLowerCase().trim();
+    if (bl && BLOCKER_TOPIC[bl]) return BLOCKER_TOPIC[bl];
+    if (bl) return bl;
+    return '';
+  }
+  // Decide which greeting case the returning caller falls into. rows are
+  // most-recent-first. This is the single source of truth for the case; the
+  // widget just speaks the matching string.
+  function computeRecall(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const dateOf = (s) => (s && s.created_at)
+      ? new Date(s.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : '';
+    const latest = rows[0];
+
+    // Vendor handoff takes precedence (keeps the vendor greeting path).
+    if (isVendorHandoff(latest)) {
+      return { case: 'vendor', date: dateOf(latest) };
+    }
+
+    const latestHasRec = recText(latest).length > 2;
+    if (latestHasRec) {
+      // (A) last call completed with a recommendation.
+      return { case: 'A', date: dateOf(latest), recommendation: recText(latest).slice(0, 160), topic: callTopic(latest) };
+    }
+
+    // Last call was cut short.
+    const topic = callTopic(latest);
+    if (!topic) {
+      // (D) nothing usable captured — simple did-not-finish line.
+      return { case: 'D', date: dateOf(latest) };
+    }
+    const completed = rows.find(s => recText(s).length > 2) || null;
+    if (completed) {
+      // (B) cut short, but an earlier completed call exists.
+      return {
+        case: 'B', date: dateOf(latest), topic,
+        last_completed: { date: dateOf(completed), recommendation: recText(completed).slice(0, 160) }
+      };
+    }
+    // (C) cut short, no completed call anywhere.
+    return { case: 'C', date: dateOf(latest), topic };
+  }
+
   function computePriorProfileType(rows) {
     if (!Array.isArray(rows) || rows.length === 0) return '';
     const types = rows.map(r => (r.profile_type || '').toLowerCase()).filter(Boolean);
@@ -290,9 +364,9 @@ export default async function handler(req, res) {
         // Format 1: +1XXXXXXXXXX (E.164)
         // Format 2: plain last 10 digits
         const vacUrl1 = SUPABASE_URL + '/rest/v1/voice_agent_calls?caller_phone=eq.%2B1' + last10 +
-          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,profile_type,created_at&order=created_at.desc&limit=15';
+          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,strategies,profile_type,created_at&order=created_at.desc&limit=15';
         const vacUrl2 = SUPABASE_URL + '/rest/v1/voice_agent_calls?caller_phone=like.*' + last10 +
-          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,profile_type,created_at&order=created_at.desc&limit=15';
+          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,strategies,profile_type,created_at&order=created_at.desc&limit=15';
 
         let vacRows = [];
         const vacResp1 = await fetch(vacUrl1, { headers: vacHeaders });
@@ -327,6 +401,7 @@ export default async function handler(req, res) {
             result: 'RETURNING MEMBER PROFILE\n' + greeting + historyBlock + historyBlockOf(vacRows),
             member_name: firstName,
             last_call: lastCallData,
+            recall: computeRecall(vacRows),
             prior_profile_type: computePriorProfileType(vacRows)
           });
         }
@@ -428,6 +503,7 @@ export default async function handler(req, res) {
 
     // --- FETCH PAST VOICE AGENT CALL HISTORY ---
     let lastCallData = null;
+    let recallData = null;
     let priorProfileType = '';
     // Pull last 3 voice agent surveys for this contact to surface
     // what was discussed, recommended, and what they have already tried
@@ -440,7 +516,7 @@ export default async function handler(req, res) {
 
       const surveyResp = await fetch(
         SUPABASE_URL + '/rest/v1/voice_agent_calls?contact_id=eq.' + match.id +
-        '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,profile_type,created_at&order=created_at.desc&limit=15',
+        '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,strategies,profile_type,created_at&order=created_at.desc&limit=15',
         { headers: histHeaders }
       );
       const surveyData = await surveyResp.json();
@@ -451,7 +527,7 @@ export default async function handler(req, res) {
         const phoneE164 = encodeURIComponent('+1' + last10);
         const surveyResp2 = await fetch(
           SUPABASE_URL + '/rest/v1/voice_agent_calls?caller_phone=eq.' + phoneE164 +
-          '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,profile_type,created_at&order=created_at.desc&limit=15',
+          '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,strategies,profile_type,created_at&order=created_at.desc&limit=15',
           { headers: histHeaders }
         );
         const surveyData2 = await surveyResp2.json();
@@ -468,6 +544,7 @@ export default async function handler(req, res) {
         // stack_summary — see pickLastCall. has_recommendation false means the
         // caller is recognized but no recommendation was ever delivered.
         lastCallData = pickLastCall(surveys);
+        recallData = computeRecall(surveys);
 
         historyBlock = historyBlockOf(surveys);
       }
@@ -482,6 +559,7 @@ export default async function handler(req, res) {
       result: fullResult,
       member_name: firstName,
       last_call: lastCallData,
+      recall: recallData,
       prior_profile_type: priorProfileType
     });
 
