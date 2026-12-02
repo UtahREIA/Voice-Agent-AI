@@ -15,6 +15,10 @@
     {
       "path": "/api/sync-ghl-objects",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/backfill-call-identity",
+      "schedule": "0 4 * * *"
     }
   ]
 }
