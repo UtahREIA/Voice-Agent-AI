@@ -1,10 +1,26 @@
+import { checkRateLimit } from './lib/rate-limit.js';
+
 export const config = { api: { bodyParser: true } };
 
-export default async function handler(req, res) {
-  // Allow requests from utahreia.org and Vercel test URL
-  res.setHeader('Access-Control-Allow-Origin', '*');
+// CORS allowlist (item 722): the widget calls this same-origin, so broad access
+// is unnecessary. Reflect only known origins; a disallowed cross-site caller
+// gets no ACAO and the browser blocks the read. Server-to-server callers (no
+// Origin header) are unaffected. Tunable via CORS_ALLOW_ORIGINS (comma list).
+const ALLOWED_ORIGINS = (process.env.CORS_ALLOW_ORIGINS
+  || 'https://voice-agent-ai-nu.vercel.app,https://utahreia.org,https://www.utahreia.org')
+  .split(',').map(s => s.trim()).filter(Boolean);
+function setCors(req, res) {
+  const origin = req.headers?.origin || '';
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+}
+
+export default async function handler(req, res) {
+  setCors(req, res);
 
   // Handle preflight OPTIONS request
   if (req.method === 'OPTIONS') {
@@ -13,6 +29,15 @@ export default async function handler(req, res) {
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'method not allowed' });
+  }
+
+  // Per-IP rate limit (item 722) — blunts member-base harvesting. Fail-open: a
+  // limiter problem never blocks recognition. A 429 is handled gracefully by the
+  // widget, which guards on memberResp.ok and falls through to normal intake.
+  const rl = await checkRateLimit(req, 'member-lookup');
+  if (rl.limited) {
+    console.warn('member-lookup: rate-limited ip=' + (rl.ip || '?') + ' count=' + rl.count + '/' + rl.limit);
+    return res.status(429).json({ error: 'rate_limited' });
   }
 
   const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -342,9 +367,9 @@ export default async function handler(req, res) {
     const match = matches[0];
 
     if (!match) {
-      return res.status(200).json({
-        result: 'not_found. phone=' + last10 + ' total=' + all.length + ' samples=' + all.slice(0,3).map(c => c.phone.replace(/\D/g,'').slice(-10)).join('|')
-      });
+      // Do not echo other contacts' numbers back (item 722: this debug string
+      // was leaking sample phone last-10 digits from the contacts table).
+      return res.status(200).json({ result: 'not_found' });
     }
 
     // Fetch investor profile
