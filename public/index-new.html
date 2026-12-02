@@ -727,16 +727,31 @@ function initVapi() {
     // This fires for both assistant-initiated and caller-initiated call ends
     window._userEndedCall = true;
 
-    endCallCleanup();
-
-    // If call ended unexpectedly mid-conversation (no normal closing sequence),
-    // offer a reconnect option after a short delay
+    // If the call ended unexpectedly mid-conversation (no normal closing
+    // sequence), keep the call view up and offer a one-tap reconnect. We do a
+    // light teardown here instead of endCallCleanup(): endCallCleanup() removes
+    // callScreen .active (so the call screen goes display:none) and reveals the
+    // setup screen, which left the reconnect prompt rendering on a hidden
+    // element (it lives inside .call-controls inside #callScreen), so the caller
+    // saw no way back. Keeping the call screen active makes the reconnect prompt
+    // and the End Call button reachable.
     if (wasActive && !window._normalCallEnd) {
+      callActive = false;
+      clearConnectWatchdog();
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+      callTimer.classList.remove('active');
+      setStatus('', 'Connection lost');
+      if (statusLabel) statusLabel.textContent = 'Connection lost';
       setTimeout(() => {
         const reconnectMsg = document.getElementById('reconnect-msg');
         if (reconnectMsg) reconnectMsg.style.display = 'block';
       }, 1500);
+      window._userEndedCall = false;
+      window._normalCallEnd = false;
+      return;
     }
+
+    endCallCleanup();
     window._userEndedCall = false;
     window._normalCallEnd = false;
   });
@@ -971,27 +986,27 @@ async function startCall() {
       if (recommendation) {
         // Returning member WITH a real past recommendation — follow up on it
         overrides.firstMessage = firstName
-          ? 'Aloha ' + firstName + ', it is Lani, welcome back to Utah REIA. Before we dive into why you called today, I just want to follow up on what we discussed last time. I recommended ' + recommendation + '. How did that go?'
-          : 'Aloha, it is Lani, welcome back to Utah REIA. Last time I recommended ' + recommendation + '. How did that go?';
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. Before we dive into why you called today, I just want to follow up on what we discussed last time. I recommended ' + recommendation + '. How did that go?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. Last time I recommended ' + recommendation + '. How did that go?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name and asked about your last recommendation. Wait for their response before moving to new topics. Do NOT ask for their name or phone number.';
       } else if (lastCall && lastCall.is_vendor_call) {
         // Returning caller whose most recent call was a vendor enrollment handoff.
         // WORDING: conservative default, open for Harmonie to refine.
         overrides.firstMessage = firstName
-          ? 'Aloha ' + firstName + ', it is Lani, welcome back to Utah REIA. Last time you reached out about listing your services with us. I can pick that back up, or help with something new today. What would you like to do?'
-          : 'Aloha, it is Lani, welcome back to Utah REIA. Last time you reached out about listing your services with us. I can pick that back up, or help with something new today. What would you like to do?';
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. Last time you reached out about listing your services with us. I can pick that back up, or help with something new today. What would you like to do?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. Last time you reached out about listing your services with us. I can pick that back up, or help with something new today. What would you like to do?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name and noted their last call was about listing their services as a vendor. Do NOT reference an investor recommendation. Wait for their response. Do NOT ask for their name or phone number.';
       } else if (lastCall) {
         // Returning member whose last call was cut off before any recommendation
         overrides.firstMessage = firstName
-          ? 'Aloha ' + firstName + ', it is Lani, welcome back to Utah REIA. It looks like we did not get to finish last time. Would you like to pick up where we left off, or is today something new?'
-          : 'Aloha, it is Lani, welcome back to Utah REIA. It looks like we did not get to finish last time. Would you like to pick up where we left off, or is today something new?';
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. It looks like we did not get to finish last time. Would you like to pick up where we left off, or is today something new?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. It looks like we did not get to finish last time. Would you like to pick up where we left off, or is today something new?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name and noted that the last call did not finish. No recommendation was ever made, so do NOT invent or reference one. Wait for their response. Do NOT ask for their name or phone number.';
       } else {
         // Returning member with no prior voice call at all
         overrides.firstMessage = firstName
-          ? 'Aloha ' + firstName + ', it is Lani, glad you reached out to Utah REIA. How can I help you today?'
-          : 'Aloha, it is Lani, glad you reached out to Utah REIA. How can I help you today?';
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Glad you reached out. How can I help you today?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Glad you reached out. How can I help you today?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already know this caller by name. Do NOT ask for their name or phone number. Go straight to helping them.';
       }
     } else {
