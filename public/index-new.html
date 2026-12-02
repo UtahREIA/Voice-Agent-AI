@@ -925,6 +925,7 @@ async function startCall() {
             window._memberFirstName = memberData.member_name || '';
             window._memberPhone = preCallPhone; // Store phone for post-call sync
             window._lastCall = memberData.last_call || null; // Store last call for firstMessage
+            window._recall = memberData.recall || null; // 868: returning-caller case (A to D / vendor)
             log('Member profile loaded for: ' + preCallPhone, 'ok');
           } else {
             memberProfileBlock = 'MEMBER LOOKUP: No profile found for this phone number. Proceed with normal intake.';
@@ -979,31 +980,61 @@ async function startCall() {
       // only when recommended_next / educator_match / vendor_matches exist.
       // member-lookup already cleaned this (sentinel "did not reach ..." strings
       // stripped) and set has_recommendation only for real recommendations.
-      const recommendation = lastCall && lastCall.has_recommendation
-        ? (lastCall.recommendation || '').slice(0, 160)
-        : '';
+      // 868 (locked spec row 862, cases A to D): branch the returning greeting on
+      // the case member-lookup computed. recall.case is the single source of truth:
+      //   A = last call completed with a recommendation (follow up on it)
+      //   B = last call cut short AND an earlier completed call exists
+      //   C = last call cut short, no completed call anywhere
+      //   D = last call cut short, nothing usable captured
+      //   vendor = most recent call was a vendor enrollment handoff
+      // Fixes the old bug where any past recommendation was treated as case A, so a
+      // cut-short last call was skipped and a stale recommendation resurfaced.
+      // If recall is absent (older lookup), fall back to the last_call shape so a
+      // returning caller is never mis-greeted as new.
+      const recall = window._recall;
+      let rcase = recall && recall.case;
+      if (!rcase && lastCall) {
+        rcase = lastCall.is_vendor_call ? 'vendor' : (lastCall.has_recommendation ? 'A' : 'D');
+      }
+      const topic = (recall && recall.topic) ? recall.topic : 'what you were working on';
+      const recA = recall && recall.recommendation
+        ? recall.recommendation.slice(0, 160)
+        : (lastCall && lastCall.recommendation ? lastCall.recommendation.slice(0, 160) : '');
+      const recB = recall && recall.last_completed && recall.last_completed.recommendation
+        ? recall.last_completed.recommendation.slice(0, 160) : '';
 
-      if (recommendation) {
-        // Returning member WITH a real past recommendation — follow up on it
+      if (rcase === 'A') {
+        // (A) Last call completed with a recommendation — follow up on it.
         overrides.firstMessage = firstName
-          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. Before we dive into why you called today, I just want to follow up on what we discussed last time. I recommended ' + recommendation + '. How did that go?'
-          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. Last time I recommended ' + recommendation + '. How did that go?';
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. Before we dive into why you called today, I just want to follow up on what we discussed last time. I recommended ' + recA + '. How did that go?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. Last time I recommended ' + recA + '. How did that go?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name and asked about your last recommendation. Wait for their response before moving to new topics. Do NOT ask for their name or phone number.';
-      } else if (lastCall && lastCall.is_vendor_call) {
-        // Returning caller whose most recent call was a vendor enrollment handoff.
-        // WORDING: conservative default, open for Harmonie to refine.
+      } else if (rcase === 'B') {
+        // (B) Last call cut short, and an earlier completed call exists.
+        overrides.firstMessage = firstName
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. The last time we finished a call, I recommended ' + recB + '. Would you like to pick up where we left off, or is today something new?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. The last time we finished a call, I recommended ' + recB + '. Would you like to pick up where we left off, or is today something new?';
+        overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name. Your last call was cut short while talking about ' + topic + ', and an earlier call ended with a recommendation. Continue from there and wait for their response. Do NOT ask for their name or phone number.';
+      } else if (rcase === 'C') {
+        // (C) Last call cut short, no completed call anywhere.
+        overrides.firstMessage = firstName
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. Would you like to pick up where we left off, or is today something new?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. Would you like to pick up where we left off, or is today something new?';
+        overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name. Your last call was cut short while talking about ' + topic + ', and no recommendation was ever delivered, so do NOT invent one. Continue from there and wait for their response. Do NOT ask for their name or phone number.';
+      } else if (rcase === 'vendor') {
+        // Most recent call was a vendor enrollment handoff.
         overrides.firstMessage = firstName
           ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. Last time you reached out about listing your services with us. I can pick that back up, or help with something new today. What would you like to do?'
           : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. Last time you reached out about listing your services with us. I can pick that back up, or help with something new today. What would you like to do?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name and noted their last call was about listing their services as a vendor. Do NOT reference an investor recommendation. Wait for their response. Do NOT ask for their name or phone number.';
-      } else if (lastCall) {
-        // Returning member whose last call was cut off before any recommendation
+      } else if (rcase === 'D') {
+        // (D) Last call cut short, nothing usable captured — simple line.
         overrides.firstMessage = firstName
           ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. It looks like we did not get to finish last time. Would you like to pick up where we left off, or is today something new?'
           : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. It looks like we did not get to finish last time. Would you like to pick up where we left off, or is today something new?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name and noted that the last call did not finish. No recommendation was ever made, so do NOT invent or reference one. Wait for their response. Do NOT ask for their name or phone number.';
       } else {
-        // Returning member with no prior voice call at all
+        // Returning member recognized (e.g. in contacts) with no prior voice call.
         overrides.firstMessage = firstName
           ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Glad you reached out. How can I help you today?'
           : 'Aloha, it is Lani, your Utah REIA AI assistant. Glad you reached out. How can I help you today?';
