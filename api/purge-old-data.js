@@ -41,7 +41,11 @@ const RETENTION_TABLES = [
   'routing_results',
   'readiness_surveys',
   'voice_agent_calls',
-  'intake_state'
+  'intake_state',
+  // Rate-limit counters (item 722). rate-limit.js already purges these
+  // opportunistically after ~1 day; this is just a backstop under the normal
+  // retention window so they never accumulate if that cleanup is missed.
+  'rate_limit_counters'
 ];
 
 // Timestamp column each table is aged on (default created_at; exceptions here).
