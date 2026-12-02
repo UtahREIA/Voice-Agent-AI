@@ -581,6 +581,27 @@ export default async function handler(req, res) {
       // variables can set them (unlike SINGLE_OPTIONS/MULTIPLE_OPTIONS fields).
 
 
+      // 870: link the vendor call to its GHL contact when the caller is already
+      // known. Most vendors are brand new (not in the mirror yet — the workflow
+      // creates them ~30s later), so this mostly stamps returning/"Both" callers;
+      // the nightly backfill cron links the rest once the mirror catches up.
+      let vContactId = null, vGhlContactId = null;
+      if (SUPABASE_URL_V && SUPABASE_KEY_V && vDigits && vDigits.length === 10) {
+        try {
+          const vgRows = await fetch(
+            `${SUPABASE_URL_V}/rest/v1/contacts?select=id,ghl_contact_id,phone&ghl_contact_id=not.is.null&limit=5000`,
+            { headers: { 'Content-Type': 'application/json', 'apikey': SUPABASE_KEY_V, 'Authorization': 'Bearer ' + SUPABASE_KEY_V } }
+          ).then(r => r.json()).catch(() => []);
+          if (Array.isArray(vgRows)) {
+            const vgMatch = vgRows.find(c => c.phone && c.phone.replace(/\D/g, '').slice(-10) === vDigits);
+            if (vgMatch) { vContactId = vgMatch.id; vGhlContactId = vgMatch.ghl_contact_id || null; }
+          }
+          if (vGhlContactId) console.log('870: linked vendor call to ghl_contact_id', vGhlContactId);
+        } catch(e) {
+          console.error('870 vendor ghl_contact_id resolve error:', e.message);
+        }
+      }
+
       // Record the vendor call in voice_agent_calls, tagged as a vendor call.
       try {
         if (SUPABASE_URL_V && SUPABASE_KEY_V) {
@@ -614,6 +635,8 @@ export default async function handler(req, res) {
             body: JSON.stringify({
               caller_name: vName,
               caller_phone: vPhone,
+              contact_id: vContactId,          // 870
+              ghl_contact_id: vGhlContactId,   // 870
               profile_type: resolvedVendorProfile,
               path: 'V',
               tier: 'vendor_enroll',
@@ -1562,6 +1585,44 @@ export default async function handler(req, res) {
       }
     }
 
+    // --- 870: resolve ghl_contact_id for this call record ---
+    // Link the call to the caller's GHL contact at write time whenever we already
+    // know them. The contacts mirror carries ghl_contact_id for every known
+    // contact. A brand-new caller is not in the mirror yet (GHL creates their
+    // contact ~30s after the call), so those rows stay null here and are linked
+    // later by the nightly backfill cron (api/backfill-call-identity.js).
+    // When contactId is known this is a cheap single-row fetch by id; otherwise
+    // we fall back to a last-10 phone match against the mirror.
+    let ghlContactId = null;
+    if (SUPABASE_URL && SUPABASE_KEY) {
+      try {
+        const giHeaders = {
+          'Content-Type': 'application/json',
+          'apikey': SUPABASE_KEY,
+          'Authorization': `Bearer ${SUPABASE_KEY}`
+        };
+        if (contactId) {
+          const giRow = await fetch(
+            `${SUPABASE_URL}/rest/v1/contacts?id=eq.${contactId}&select=ghl_contact_id&limit=1`,
+            { headers: giHeaders }
+          ).then(r => r.json()).catch(() => []);
+          if (Array.isArray(giRow) && giRow[0]) ghlContactId = giRow[0].ghl_contact_id || null;
+        } else if (callerPhoneDigits) {
+          const giRows = await fetch(
+            `${SUPABASE_URL}/rest/v1/contacts?select=id,ghl_contact_id,phone&ghl_contact_id=not.is.null&limit=5000`,
+            { headers: giHeaders }
+          ).then(r => r.json()).catch(() => []);
+          if (Array.isArray(giRows)) {
+            const giMatch = giRows.find(c => c.phone && c.phone.replace(/\D/g, '').slice(-10) === callerPhoneDigits);
+            if (giMatch) { ghlContactId = giMatch.ghl_contact_id || null; if (!contactId) contactId = giMatch.id; }
+          }
+        }
+        if (ghlContactId) console.log('870: linked call to ghl_contact_id', ghlContactId);
+      } catch(e) {
+        console.error('870 ghl_contact_id resolve error:', e.message);
+      }
+    }
+
     // --- STEP 7: Write voice agent call history to Supabase ---
     // Stores every call in voice_agent_calls — dedicated to voice agent history.
     // NOTE: readiness_surveys is reserved for GHL form submissions only.
@@ -1608,6 +1669,7 @@ export default async function handler(req, res) {
 
         const callRecord = {
           contact_id:       contactId || null,
+          ghl_contact_id:   ghlContactId || null,   // 870: link call to GHL contact (nightly backfill fills new callers)
           caller_name:      nameForRecord,
           transcript:       transcriptText || null,
           caller_phone:     effectivePhone || '',
