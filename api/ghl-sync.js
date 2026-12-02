@@ -45,6 +45,30 @@ function phoneHas10(v) {
   return (v || '').replace(/\D/g, '').length >= 10;
 }
 
+// Lani's `strategies` structured output should be a short list of strategy tags,
+// but it sometimes returns a paragraph of the model's own reasoning (bug 698:
+// "The caller Chris and his partner Jared are dealing with a partnership split
+// involving a 9-property LLC"). Splitting that on commas pollutes
+// voice_agent_calls.strategies and feeds the roadmap a junk strategy. This guard
+// keeps only tag-like pieces and drops prose, so junk never persists or routes.
+// A real strategy is short (<= 5 words, <= 40 chars), has no sentence
+// punctuation, and does not read like narration.
+export function sanitizeStrategies(raw) {
+  const arr = Array.isArray(raw) ? raw : String(raw || '').split(',');
+  const isProse = (s) => {
+    const t = String(s).trim();
+    if (!t) return true;
+    if (t.length > 40) return true;                       // long clause, not a tag
+    if (t.split(/\s+/).length > 4) return true;           // real tags are <= 4 words
+    if (/[;:!?]/.test(t)) return true;                    // sentence punctuation
+    if (/^(they|he|she|we|i|it|his|her|their|our|a|an|the)\b/i.test(t)) return true; // narration start
+    if (/\b(caller|partner|dealing|involving|needs?|wants?|mentioned|discussed|owns?|trying|figure|understand|options|property|llc|split)\b/i.test(t)) return true; // narration words
+    return false;
+  };
+  const cleaned = arr.map(s => String(s).trim()).filter(s => s && !isProse(s));
+  return [...new Set(cleaned)].slice(0, 6); // a real caller names a handful, not a dozen
+}
+
 // This end-of-call handler intentionally waits ~8s for the GHL workflow to create the
 // contact (STEP 6) and then does the GHL v2 updates + Supabase writes (STEP 7 call-history
 // save, STEP 8 roadmap). On Vercel's 10s default that work can be killed before the STEP 7
@@ -894,11 +918,11 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, skipped: true, reason: 'no contact info' });
     }
 
-    // Convert strategies from comma-separated string to array
-    // Vapi returns it as a string; GHL and Supabase expect an array
-    const strategiesArray = Array.isArray(strategies)
-      ? strategies
-      : strategies.split(',').map(s => s.trim()).filter(Boolean);
+    // Convert strategies to a clean array. Vapi returns a comma-separated string;
+    // GHL and Supabase expect an array. sanitizeStrategies drops any prose Lani
+    // folded into this field (bug 698) so junk never reaches voice_agent_calls,
+    // the investor profile, or the roadmap's primary-strategy input.
+    const strategiesArray = sanitizeStrategies(strategies);
 
     // Canonicalize whatever strategy wording Lani extracted to the EXACT GHL
     // "What type of investing are you most interested in?" option VALUES (keys)
