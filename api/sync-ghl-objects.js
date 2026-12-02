@@ -32,6 +32,7 @@
  */
 
 import { rebuildLaniPrompt } from './lib/lani-prompt.js';
+import { generatePartnerReports } from './lib/partner-report.js';
 
 // Never throws: a prompt rebuild problem must not fail a sync.
 async function safeLaniRebuild(trigger, opts = {}) {
@@ -39,6 +40,16 @@ async function safeLaniRebuild(trigger, opts = {}) {
     return await rebuildLaniPrompt({ trigger, ...opts });
   } catch (e) {
     console.error('LANI PROMPT | rebuild threw | ' + trigger + ' | ' + e.message);
+    return { ok: false, error: e.message };
+  }
+}
+
+// Never throws: the monthly partner report must not fail the nightly sync.
+async function safePartnerReports(trigger) {
+  try {
+    return await generatePartnerReports({ trigger });
+  } catch (e) {
+    console.error('PARTNER REPORT | threw | ' + trigger + ' | ' + e.message);
     return { ok: false, error: e.message };
   }
 }
@@ -352,12 +363,23 @@ export default async function handler(req, res) {
       // Nightly run finished: rebuild the Lani V2 prompt from the fresh data.
       const laniPrompt = await safeLaniRebuild('nightly');
 
+      // On the 1st of the month (UTC), send the monthly per-partner referral
+      // reports (item 869). Folded into this daily cron so we add no new cron
+      // (Hobby cron cap). The partner contacts (company_email) were just
+      // refreshed above, so ordering is correct. Inert until
+      // GHL_PARTNER_REPORT_WEBHOOK_URL is set; never fails the sync.
+      let partnerReport = null;
+      if (new Date().getUTCDate() === 1) {
+        partnerReport = await safePartnerReports('nightly');
+      }
+
       return res.status(200).json({
         ok: true,
         synced_at: new Date().toISOString(),
         events: eventsResult,
         objects: objectResults,
-        lani_prompt: { ok: laniPrompt.ok, status: laniPrompt.status || null, error: laniPrompt.error || null }
+        lani_prompt: { ok: laniPrompt.ok, status: laniPrompt.status || null, error: laniPrompt.error || null },
+        partner_report: partnerReport
       });
     } catch (e) {
       console.error('Event sync GET error:', e.message);
