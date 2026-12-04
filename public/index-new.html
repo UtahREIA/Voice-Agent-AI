@@ -770,12 +770,30 @@ function initVapi() {
     if (msg.type === 'transcript') {
       if (msg.role === 'user' && msg.transcriptType === 'final') {
         addMessage('user', msg.transcript);
+        // 911: the caller spoke again, so the call is still live. Clear any
+        // normal-end flag a prior Mahalo set, so a genuine mid-call drop after
+        // this still offers the reconnect prompt.
+        window._normalCallEnd = false;
       }
       if (msg.role === 'assistant' && msg.transcriptType === 'final') {
         // Belt-and-suspenders: an assistant transcript also proves Lani spoke.
         if (!assistantSpoke) { assistantSpoke = true; clearConnectWatchdog(); }
         addMessage('assistant', msg.transcript);
+        // 911: Lani closes with Mahalo and Vapi ends the call itself (endedReason
+        // assistant-said-end-call-phrase). Mark the end as normal so the call-end
+        // handler tears down cleanly instead of showing "Connection lost /
+        // Reconnect" — that branch is only for true mid-call drops.
+        if (/\bmahalo\b/i.test(msg.transcript || '')) window._normalCallEnd = true;
       }
+    }
+
+    // 911: authoritative clean-end signal. A status-update or end-of-call-report
+    // whose endedReason is Lani's end-call phrase (Mahalo) or a normal caller
+    // hang-up is a clean end; unknown/error reasons are left alone so real drops
+    // still surface the reconnect prompt.
+    if (msg.type === 'status-update' || msg.type === 'end-of-call-report') {
+      const r = String(msg.endedReason || msg.call?.endedReason || '').toLowerCase();
+      if (/end-call-phrase|customer-ended/.test(r)) window._normalCallEnd = true;
     }
 
     // Show thinking state when tool calls are in progress
