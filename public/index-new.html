@@ -1006,14 +1006,14 @@ async function startCall() {
       if (rcase === 'A') {
         // (A) Last call completed with a recommendation — follow up on it.
         overrides.firstMessage = firstName
-          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. Before we dive into why you called today, I just want to follow up on what we discussed last time. I recommended ' + recA + '. How did that go?'
-          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. Last time I recommended ' + recA + '. How did that go?';
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. Before we dive into why you called today, I want to follow up on what we discussed last time. The next step we landed on was: ' + recA + '. How did that go?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. Last time, the next step we landed on was: ' + recA + '. How did that go?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name and asked about your last recommendation. Wait for their response before moving to new topics. Do NOT ask for their name or phone number.';
       } else if (rcase === 'B') {
         // (B) Last call cut short, and an earlier completed call exists.
         overrides.firstMessage = firstName
-          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. The last time we finished a call, I recommended ' + recB + '. Would you like to pick up where we left off, or is today something new?'
-          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. The last time we finished a call, I recommended ' + recB + '. Would you like to pick up where we left off, or is today something new?';
+          ? 'Aloha ' + firstName + ', it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. The last time we finished a call, the next step was: ' + recB + '. Would you like to pick up where we left off, or is today something new?'
+          : 'Aloha, it is Lani, your Utah REIA AI assistant. Welcome back. We did not get to finish our last call, where we were talking about ' + topic + '. The last time we finished a call, the next step was: ' + recB + '. Would you like to pick up where we left off, or is today something new?';
         overrides.variableValues.liveContext += '\n\nIMPORTANT: You already greeted this caller by name. Your last call was cut short while talking about ' + topic + ', and an earlier call ended with a recommendation. Continue from there and wait for their response. Do NOT ask for their name or phone number.';
       } else if (rcase === 'C') {
         // (C) Last call cut short, no completed call anywhere.
