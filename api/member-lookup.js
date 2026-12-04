@@ -117,6 +117,31 @@ export default async function handler(req, res) {
     const cleanRec = looksIncomplete(rec) ? '' : rec;
     return (cleanRec || (s.educator_match || '').trim() || ven || '').trim();
   }
+  // 912: a recommendation counts as DELIVERED only when the call actually
+  // finished — it ended cleanly (Lani said the Mahalo end-call phrase) or
+  // find_resources named a vendor/educator. A non-empty recommended_next alone is
+  // NOT enough: a cut-short call can carry an aspirational next step (call
+  // 01a23e79 saved "Connect with a property manager ..." though the caller ended
+  // before it was given), which used to be read back as a finished recommendation
+  // and triggered the wrong (case A) greeting. Old rows have no ended_reason, so
+  // they fall back to the delivered-matches check.
+  function callCompleted(s) {
+    if (!s) return false;
+    if (String(s.ended_reason || '').toLowerCase().includes('end-call-phrase')) return true;
+    const ven = Array.isArray(s.vendor_matches) ? s.vendor_matches.filter(Boolean).join('') : String(s.vendor_matches || '');
+    return !!(ven.trim() || String(s.educator_match || '').trim());
+  }
+  // recText, but only when the call completed — the value to trust as a real,
+  // delivered recommendation.
+  function deliveredRecText(s) { return callCompleted(s) ? recText(s) : ''; }
+  // Short, speakable version of a recommendation for the greeting: collapse
+  // whitespace, drop trailing punctuation (so the opener never reads
+  // "...rental.. How did that go?"), and cap the length (912).
+  function shortRec(text) {
+    let t = String(text || '').trim().replace(/\s+/g, ' ').replace(/[.\s]+$/, '');
+    if (t.length > 90) t = t.slice(0, 87).replace(/[.\s]+$/, '') + '...';
+    return t;
+  }
   // The fullest name the caller has ever given (bug: a follow-up call that
   // only re-captured "Chris" made Lani re-ask the last name on the next call).
   // Most words wins; ties go to the most recent. Placeholders are skipped.
@@ -136,7 +161,7 @@ export default async function handler(req, res) {
     const parts = (rows || []).slice(0, 5).map(s => {
       try {
         const date = s.created_at ? new Date(s.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-        const rec = recText(s);
+        const rec = deliveredRecText(s);
         return [
           date ? 'Call on ' + date : 'Previous call',
           s.summary ? 'Summary: ' + String(s.summary).slice(0, 240) : '',
@@ -187,7 +212,7 @@ export default async function handler(req, res) {
       };
     }
 
-    const withRec = rows.find(s => recText(s).length > 2);
+    const withRec = rows.find(s => deliveredRecText(s).length > 2);
     const src = withRec || rows[0];
     const ven = Array.isArray(src.vendor_matches)
       ? src.vendor_matches.filter(Boolean).join(', ')
@@ -198,7 +223,7 @@ export default async function handler(req, res) {
       // recommendation is the cleaned, ready-to-speak text (sentinel "did not
       // reach ..." strings already stripped). index.html should speak THIS, not
       // the raw recommended_next.
-      recommendation: withRec ? recText(src) : '',
+      recommendation: withRec ? shortRec(recText(src)) : '',
       recommended_next: src.recommended_next || '',
       educator_match: src.educator_match || '',
       vendor_matches: ven,
@@ -258,10 +283,10 @@ export default async function handler(req, res) {
       return { case: 'vendor', date: dateOf(latest) };
     }
 
-    const latestHasRec = recText(latest).length > 2;
+    const latestHasRec = deliveredRecText(latest).length > 2;
     if (latestHasRec) {
       // (A) last call completed with a recommendation.
-      return { case: 'A', date: dateOf(latest), recommendation: recText(latest).slice(0, 160), topic: callTopic(latest) };
+      return { case: 'A', date: dateOf(latest), recommendation: shortRec(recText(latest)), topic: callTopic(latest) };
     }
 
     // Last call was cut short.
@@ -270,12 +295,12 @@ export default async function handler(req, res) {
       // (D) nothing usable captured — simple did-not-finish line.
       return { case: 'D', date: dateOf(latest) };
     }
-    const completed = rows.find(s => recText(s).length > 2) || null;
+    const completed = rows.find(s => deliveredRecText(s).length > 2) || null;
     if (completed) {
       // (B) cut short, but an earlier completed call exists.
       return {
         case: 'B', date: dateOf(latest), topic,
-        last_completed: { date: dateOf(completed), recommendation: recText(completed).slice(0, 160) }
+        last_completed: { date: dateOf(completed), recommendation: shortRec(recText(completed)) }
       };
     }
     // (C) cut short, no completed call anywhere.
@@ -389,9 +414,9 @@ export default async function handler(req, res) {
         // Format 1: +1XXXXXXXXXX (E.164)
         // Format 2: plain last 10 digits
         const vacUrl1 = SUPABASE_URL + '/rest/v1/voice_agent_calls?caller_phone=eq.%2B1' + last10 +
-          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,strategies,profile_type,created_at&order=created_at.desc&limit=15';
+          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,strategies,ended_reason,profile_type,created_at&order=created_at.desc&limit=15';
         const vacUrl2 = SUPABASE_URL + '/rest/v1/voice_agent_calls?caller_phone=like.*' + last10 +
-          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,strategies,profile_type,created_at&order=created_at.desc&limit=15';
+          '&select=caller_name,caller_phone,summary,stack_summary,recommended_next,educator_match,vendor_matches,blocker,strategies,ended_reason,profile_type,created_at&order=created_at.desc&limit=15';
 
         let vacRows = [];
         const vacResp1 = await fetch(vacUrl1, { headers: vacHeaders });
@@ -541,7 +566,7 @@ export default async function handler(req, res) {
 
       const surveyResp = await fetch(
         SUPABASE_URL + '/rest/v1/voice_agent_calls?contact_id=eq.' + match.id +
-        '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,strategies,profile_type,created_at&order=created_at.desc&limit=15',
+        '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,strategies,ended_reason,profile_type,created_at&order=created_at.desc&limit=15',
         { headers: histHeaders }
       );
       const surveyData = await surveyResp.json();
@@ -552,7 +577,7 @@ export default async function handler(req, res) {
         const phoneE164 = encodeURIComponent('+1' + last10);
         const surveyResp2 = await fetch(
           SUPABASE_URL + '/rest/v1/voice_agent_calls?caller_phone=eq.' + phoneE164 +
-          '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,strategies,profile_type,created_at&order=created_at.desc&limit=15',
+          '&select=summary,blocker,recommended_next,educator_match,vendor_matches,stack_summary,strategies,ended_reason,profile_type,created_at&order=created_at.desc&limit=15',
           { headers: histHeaders }
         );
         const surveyData2 = await surveyResp2.json();

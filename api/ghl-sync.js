@@ -668,6 +668,7 @@ export default async function handler(req, res) {
               stack_summary: vSummary,
               vapi_call_id: vapiCallId,
               call_duration_secs: durationV,
+              ended_reason: endedReason || null,   // 912: completion signal for recall
               created_at: new Date().toISOString(),
               updated_at: new Date().toISOString()
             })
@@ -1718,6 +1719,7 @@ export default async function handler(req, res) {
           vendor_contacted: 'unknown',
           vapi_call_id:     payload.message?.call?.id || payload.call?.id || null,
           call_duration_secs: callDurationSecs,
+          ended_reason:     endedReason || null,   // 912: lets recall tell a completed call from a cut-short one
           created_at:       new Date().toISOString(),
           updated_at:       new Date().toISOString()
         };
