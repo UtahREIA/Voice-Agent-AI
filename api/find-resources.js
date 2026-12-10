@@ -590,7 +590,15 @@ export default async function handler(req, res) {
       // IS that parent: its own words do not add roles (it is not an agent).
       const tagged = val.match(/ (attorney|contractor)$/);
       const tr = tagged ? new Set([tagged[1]]) : rolesOf(val);
-      return !tr.size || [...tr].some(r => requestRoles.has(r));
+      // A generic "lender" request is satisfied by a mortgage broker too: a caller
+      // who says "DSCR lender" or "HELOC lender" wants whoever offers that loan,
+      // broker or hard money. This is asymmetric on purpose - an explicit
+      // "mortgage broker" request keeps role 'broker' only, so a hard-money lender
+      // mis-tagged with a broker product (fha/va) is still gated out (the intent of
+      // the lender-kind gating, 2026-11-24). Term coverage still requires the
+      // product word to match, so "hard money lender" never returns a broker.
+      return !tr.size || [...tr].some(r => requestRoles.has(r)
+        || (r === 'broker' && requestRoles.has('lender')));
     };
     // Coverage of one vendor token: 0 when it is the wrong role or misses every
     // distinctive term; otherwise the share of ALL request terms it accounts for,

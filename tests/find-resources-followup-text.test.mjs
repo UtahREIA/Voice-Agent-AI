@@ -74,15 +74,19 @@ check('entries with neither phone nor link are left out', () => {
   });
 }
 
-// Call 1: fourplex, FHA, plus a house hacking mentor and a tool with no match
+// Call 1: fourplex, FHA, plus a house hacking mentor and a tool with no match.
+// Lender-kind gating (2026-11-24): "mortgage broker for FHA loans" must NOT return
+// Bridge Loan, a hard-money lender mis-tagged fha/va. The real broker surfaces as
+// the closest fit instead (no broker carries fha/va today), and still reaches the text.
 {
   const { posted: p } = await call([
     { type: 'educator', topic: 'house hacking', level: 'new' },
     { type: 'vendor', service: 'mortgage broker for FHA loans' },
     { type: 'tool', topic: 'house hacking', level: 'new' },
   ]);
-  check('FHA call: lender and mentor both in the text', () => {
-    assert.match(p.sms_links, /Bridge Loan TESTING: \(801\) 555-0108/);
+  check('FHA call: the actual broker (not the mis-tagged hard-money lender) and the mentor are in the text', () => {
+    assert.match(p.sms_links, /Mortgage Broker TESTING: \(801\) 555-0111/);
+    assert.ok(!/Bridge Loan TESTING/.test(p.sms_links), 'hard-money Bridge Loan must be gated out of a mortgage-broker request');
     assert.match(p.sms_links, /ChrisB Testing: https:\/\/example\.com\/educators\/chrisb-testing/);
     assert.ok(p.sms_links.startsWith('Your contacts and links:'));
   });
