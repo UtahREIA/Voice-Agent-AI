@@ -264,6 +264,14 @@ export default async function handler(req, res) {
                   ),
                   affiliate_partner:   parseBool(Array.isArray(props.affiliate_partner)   ? props.affiliate_partner[0]   : props.affiliate_partner),
                   investor_types:      parseArray(props.investor_types || props.which_types_of_investors),
+                  // 961: contractor/PM routing. The GHL multi-select keys are not
+                  // created yet, so try the likely variants; the daily SYNC DIAG log
+                  // prints the real prop keys to confirm. Empty until vendors tag.
+                  property_types:      parseArray(props.property_types || props.property__types_partner || props.property_type_partner || props.which_property_types),
+                  project_types:       parseArray(props.project_types || props.project__types_partner || props.project_type_partner || props.which_project_types || props.type_of_project),
+                  // 975: property-manager rental types + partner exclusions (same key uncertainty).
+                  rental_types:        parseArray(props.rental_types || props.rental__types_partner || props.rental_type_partner || props.which_rental_types),
+                  exclusions:          parseArray(props.exclusions || props.exclusions_partner || props.service_exclusions || props.will_not_serve),
                   // Area Serviced -> service_counties[] + serves_statewide/serves_national
                   ...mapAreaServiced(props.area_serviced_partner || props.area_serviced),
                   is_active: true,
@@ -550,6 +558,12 @@ export default async function handler(req, res) {
           ?? body.vendor_assessment_approval
         ),
         investor_types:         parseArray(body.investor_types || body.which_types_of_investors),
+        // 961: contractor/PM routing (same key uncertainty as the nightly path).
+        property_types:         parseArray(body.property_types || body.property__types_partner || body.property_type_partner || body.which_property_types),
+        project_types:          parseArray(body.project_types || body.project__types_partner || body.project_type_partner || body.which_project_types || body.type_of_project),
+        // 975: property-manager rental types + partner exclusions.
+        rental_types:           parseArray(body.rental_types || body.rental__types_partner || body.rental_type_partner || body.which_rental_types),
+        exclusions:             parseArray(body.exclusions || body.exclusions_partner || body.service_exclusions || body.will_not_serve),
         affiliate_partner:      parseBool(Array.isArray(body.affiliate_partner) ? body.affiliate_partner[0] : body.affiliate_partner),
         // Area Serviced -> service_counties[] + serves_statewide/serves_national
         ...mapAreaServiced(body.area_serviced_partner || body.area_serviced),
