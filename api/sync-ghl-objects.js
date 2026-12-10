@@ -263,7 +263,10 @@ export default async function handler(req, res) {
                     ?? props.vendor_assessment_approval
                   ),
                   affiliate_partner:   parseBool(Array.isArray(props.affiliate_partner)   ? props.affiliate_partner[0]   : props.affiliate_partner),
-                  investor_types:      parseArray(props.investor_types || props.which_types_of_investors),
+                  // GHL stores this under the full question text (confirmed via SYNC
+                  // PROPKEYS 2026-12-10); the short keys never matched, so investor_types
+                  // was empty on all vendors (root cause of item 866).
+                  investor_types:      parseArray(props.which_types_of_investors_do_you_typically_work_with || props.investor_types || props.which_types_of_investors),
                   // 961: contractor/PM routing. The GHL multi-select keys are not
                   // created yet, so try the likely variants; the daily SYNC DIAG log
                   // prints the real prop keys to confirm. Empty until vendors tag.
@@ -560,7 +563,7 @@ export default async function handler(req, res) {
           ?? body.vendor__assessment__approval_partner
           ?? body.vendor_assessment_approval
         ),
-        investor_types:         parseArray(body.investor_types || body.which_types_of_investors),
+        investor_types:         parseArray(body.which_types_of_investors_do_you_typically_work_with || body.investor_types || body.which_types_of_investors),
         // 961: contractor/PM routing (same key uncertainty as the nightly path).
         // GHL appends _partner (single underscore) to object multi-select keys (961/975).
         property_types:         parseArray(body.property_types_partner || body.property_types || body.property__types_partner || body.which_property_types),
