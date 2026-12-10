@@ -477,12 +477,29 @@ export default async function handler(req, res) {
       if (tKey) { mx += 50; earned += topics.includes(tKey) ? 50 : 25; }
       if (lKey) { mx += 25; earned += (levels.includes(lKey) || levels.length === 0) ? 25 : 0; }
       const score100 = mx ? Math.round(earned / mx * 100) : 70;
-      scored.push({ r, s, closest, score100,
+      scored.push({ r, s, closest, score100, paid,
+        spec: topics.length || 99, // fewer topics tagged = more on-point for the asked topic
         last: type === 'educator' ? (eduLastRec.get(r.ghl_record_id) ?? 0) : 0, rnd: Math.random() });
     }
-    // Score first; then (educators) least-recently-recommended; then random.
-    scored.sort((a, b) => b.s - a.s || a.last - b.last || a.rnd - b.rnd);
-    const top = scored.slice(0, 2).map(({ r, closest, score100 }) => {
+    // Score first; then (educators) least-recently-recommended so they rotate;
+    // then the most on-point resource (fewest extra topics); then random. A
+    // multi-topic bundle that merely carries the asked topic must not outrank a
+    // resource dedicated to it (949: a 3-topic forms bundle behind a calculator).
+    scored.sort((a, b) => {
+      if (b.s !== a.s) return b.s - a.s;
+      if (type === 'educator' && a.last !== b.last) return a.last - b.last;
+      if (a.spec !== b.spec) return a.spec - b.spec;
+      return a.rnd - b.rnd;
+    });
+    // Tools lead with free / member-included resources. A paid tool (often a
+    // payment-link legal-forms bundle tagged with several strategies) surfaces
+    // only when NO free or member tool fits the asked topic, never as filler
+    // behind a free calculator (bug 949: a "fix and flip" ask put the Lease
+    // Option Legal Forms payment link in the SMS behind the Fix & Flip Calculator).
+    // A topic with no free tool (e.g. creative_financing) still gets its paid forms.
+    let pool = scored;
+    if (type === 'tool' && scored.some(x => !x.paid)) pool = scored.filter(x => !x.paid);
+    const top = pool.slice(0, 2).map(({ r, closest, score100 }) => {
       // A class with a video_url is a recording of a past event (Chris, 2026-10-16):
       // Lani introduces it as a replay so the caller knows it is not a live class.
       const isReplay = type === 'class' && Boolean(r.video_url);
