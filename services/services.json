@@ -1,5 +1,6 @@
 {
   "$doc": "CENTRAL SERVICE CATALOG — the single place to add a vendor service type. Add a service block here once, then run `node scripts/apply-services.js` to push its routing into Supabase (vendor_routing_matrix) and print the GHL picklist step. Additive only: the apply script inserts missing rows and never edits or deletes. See services/README.md for the field meanings and the rules each value must follow.",
+  "$sub_services_doc": "SUB-SERVICES (item 976): a service may carry an optional `sub_services` array — ONE level only, and only where the distinction changes the match (e.g. a landscaper who does snow removal vs only mowing). Each sub-service is another picklist option on the SAME `ghl_field` as its parent; its `token` is what a vendor is tagged with and what the caller's words match in find-resources. A sub-service inherits the parent `routing` unless it sets its own. Set `active:false` on a sub to skip it. Services that need no split (e.g. pest control) simply omit `sub_services`.",
   "$ghl_field_ids_doc": "ONE-TIME SETUP for the automated GHL step: paste each category field's ID from the GHL UI (Settings -> Objects -> Vendors & Partners -> open the field; the ID is in the page URL). Claude's GHL MCP (ghl_update_object_field) needs these to add picklist options automatically. Leave an entry blank until captured; a blank one falls back to a printed manual step.",
   "ghl_field_ids": {
     "funding__financial": "",
@@ -26,6 +27,38 @@
           "vendor_subtypes": [],
           "notes": "Template routing row. One block per rule: which caller need (and optional strategy) this service answers, and at what priority."
         }
+      ],
+      "sub_services": [
+        {
+          "token": "example_sub_service",
+          "display_name": "Example sub-service (TEMPLATE — only where it changes the match)",
+          "active": false,
+          "notes": "Omit `routing` to inherit the parent's. Same ghl_field as the parent."
+        }
+      ]
+    },
+    {
+      "token": "landscaping",
+      "display_name": "Landscaping / grounds",
+      "ghl_field": "operations",
+      "active": false,
+      "$note": "976 example. Set active:true and run apply once Chris confirms the ghl_field and investor_need. Replaces the single conflated token (landscaping__irrigation). Deactivate that old token via the routing-matrix skill (deactivate, do not delete).",
+      "routing": [
+        {
+          "investor_need": "team",
+          "strategy": null,
+          "priority": 5,
+          "connection_methods": ["vendor_directory", "ai_recommendation"],
+          "vendor_subtypes": [],
+          "notes": "Property-operations service matched on the caller's words in find-resources; the sub-service token carries the specific match."
+        }
+      ],
+      "sub_services": [
+        { "token": "mowing_grounds_care", "display_name": "Mowing and grounds care" },
+        { "token": "full_landscaping",    "display_name": "Full landscaping" },
+        { "token": "irrigation",          "display_name": "Irrigation" },
+        { "token": "weed_control",         "display_name": "Weed control" },
+        { "token": "snow_removal",         "display_name": "Snow removal" }
       ]
     }
   ]

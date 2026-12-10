@@ -53,6 +53,24 @@ Each `routing` entry:
 | `vendor_subtypes` | optional speciality values | GHL subtype values; usually empty. |
 | `notes` | audit note | free text. |
 
+## Sub-services (one level, item 976)
+
+A service may carry an optional `sub_services` array when the split **changes the match** —
+e.g. a landscaper who does snow removal is not the same as one who only mows. Services that
+need no split (pest control) just omit it.
+
+| Field | Meaning | Rule |
+| --- | --- | --- |
+| `token` | the sub-service value | exact, snake_case, word-matchable (e.g. `snow_removal`). This is what a vendor is tagged with and what the caller's words hit in find-resources. |
+| `display_name` | human label | free text. |
+| `active` | apply it or not | optional; defaults to applied. Set `false` to skip one. |
+| `routing[]` | optional | same shape as a service's routing. **Omit to inherit the parent's routing.** |
+
+Rules: **one level only** (no subs under subs). A sub-service is another option on the **same
+`ghl_field`** as its parent, so no new field is created for it. Apply inserts a
+`vendor_routing_matrix` row per sub-service (using its own routing or the parent's) and prints
+the GHL picklist option to add for each — exactly like a top-level service.
+
 ## What the apply command does
 - Reads `services.json`, and for each **active** service's routing rules, **inserts** a
   `vendor_routing_matrix` row (`vendor_categories = [token]`, `ghl_field_source = ghl_field`,

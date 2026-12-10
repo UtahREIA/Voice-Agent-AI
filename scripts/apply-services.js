@@ -91,23 +91,42 @@ async function insertRow(service, rule) {
   const ghlChecklist = [];
   let inserted = 0, skipped = 0, errors = 0;
 
+  // Apply one service OR sub-service: print its GHL picklist option and insert
+  // its vendor_routing_matrix rows. Shared by parents and sub-services (976).
+  async function apply(svc, rules, note = '') {
+    ghlChecklist.push(`  - GHL field "${svc.ghl_field}": add option "${svc.token}"  (${svc.display_name || ''})${note}`);
+    for (const rule of (rules || [])) {
+      if (!rule.investor_need) { console.error(`ERROR ${svc.token}: a routing rule is missing investor_need`); errors++; continue; }
+      const label = `${svc.token} -> need=${rule.investor_need}${rule.strategy ? `/strategy=${rule.strategy}` : ''} (priority ${rule.priority ?? 5})`;
+      try {
+        if (await rowExists(rule.investor_need, rule.strategy, svc.token)) {
+          console.log(`skip (exists)   ${label}`); skipped++; continue;
+        }
+        if (DRY) { console.log(`would insert    ${label}`); inserted++; continue; }
+        await insertRow({ token: svc.token, ghl_field: svc.ghl_field }, rule);
+        console.log(`inserted        ${label}`); inserted++;
+      } catch (e) { console.error(`ERROR ${label}: ${e.message}`); errors++; }
+    }
+  }
+
   for (const s of active) {
     if (!s.token || !s.ghl_field) {
       console.log(`SKIP "${s.display_name || s.token || '(unnamed)'}": missing token or ghl_field`);
       continue;
     }
-    ghlChecklist.push(`  - GHL field "${s.ghl_field}": add option "${s.token}"  (${s.display_name || ''})`);
-    for (const rule of (s.routing || [])) {
-      if (!rule.investor_need) { console.error(`ERROR ${s.token}: a routing rule is missing investor_need`); errors++; continue; }
-      const label = `${s.token} -> need=${rule.investor_need}${rule.strategy ? `/strategy=${rule.strategy}` : ''} (priority ${rule.priority ?? 5})`;
-      try {
-        if (await rowExists(rule.investor_need, rule.strategy, s.token)) {
-          console.log(`skip (exists)   ${label}`); skipped++; continue;
-        }
-        if (DRY) { console.log(`would insert    ${label}`); inserted++; continue; }
-        await insertRow(s, rule);
-        console.log(`inserted        ${label}`); inserted++;
-      } catch (e) { console.error(`ERROR ${label}: ${e.message}`); errors++; }
+    await apply(s, s.routing);
+    // 976: one level of sub-services, used only where it changes the match (a
+    // landscaper who does snow removal vs mowing). Each sub-service is another
+    // option on the SAME ghl_field; it inherits the parent routing unless it
+    // defines its own. Skip a sub with active:false.
+    for (const sub of (Array.isArray(s.sub_services) ? s.sub_services : [])) {
+      if (sub.active === false) continue;
+      if (!sub.token) { console.log(`SKIP sub-service of "${s.token}": missing token`); continue; }
+      await apply(
+        { token: sub.token, ghl_field: s.ghl_field, display_name: sub.display_name },
+        (sub.routing && sub.routing.length) ? sub.routing : s.routing,
+        `  [sub-service of ${s.token}]`
+      );
     }
   }
 
