@@ -1,0 +1,5 @@
+# The Vercel-hosted Lani widget and its API have nothing to index.
+# The production widget is embedded on utahreia.org; this bare host should not be crawled or indexed.
+# noindex is also enforced globally via the X-Robots-Tag header in vercel.json.
+User-agent: *
+Disallow: /
