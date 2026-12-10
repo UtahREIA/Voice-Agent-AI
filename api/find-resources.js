@@ -152,7 +152,7 @@ export const PROPERTY_TYPE_SYNONYMS = {
   commercial:         ['commercial', 'retail', 'office', 'industrial', 'warehouse']
 };
 export const PROJECT_TYPE_SYNONYMS = {
-  repairs_rent_ready: ['repair', 'repairs', 'rent ready', 'rent-ready', 'turn', 'punch list', 'maintenance', 'make ready'],
+  repairs_rent_ready: ['repair', 'repairs', 'rent ready', 'rent-ready', 'rentready', 'turn', 'punch list', 'maintenance', 'make ready'],
   remodel_rehab:      ['remodel', 'rehab', 'flip', 'flips', 'brrrr', 'renovation', 'renovate', 'gut'],
   additions_adus:     ['addition', 'additions', 'adu', 'adus', 'accessory dwelling', 'basement finish'],
   new_construction:   ['new construction', 'new build', 'ground up', 'ground-up', 'build new'],
@@ -184,12 +184,14 @@ export function typeGateOk(vendorTags, wantTok, syn) {
 
 // 975: property-manager rental types + partner exclusions.
 export const RENTAL_TYPE_SYNONYMS = {
-  long_term:  ['long term', 'long-term', 'ltr', 'annual', 'yearly', 'year lease', '12 month'],
-  mid_term:   ['mid term', 'mid-term', 'mtr', 'traveling nurse', 'corporate', 'furnished 30', '30 day', 'monthly furnished'],
-  short_term: ['short term', 'short-term', 'str', 'airbnb', 'vrbo', 'vacation rental', 'nightly', 'vacation']
+  // GHL drops hyphens WITHOUT adding an underscore, so the stored option values
+  // are longterm/midterm/shortterm (one word) — include those (961/975 live keys).
+  long_term:  ['long term', 'long-term', 'longterm', 'ltr', 'annual', 'yearly', 'year lease', '12 month'],
+  mid_term:   ['mid term', 'mid-term', 'midterm', 'mtr', 'traveling nurse', 'corporate', 'furnished 30', '30 day', 'monthly furnished'],
+  short_term: ['short term', 'short-term', 'shortterm', 'str', 'airbnb', 'vrbo', 'vacation rental', 'nightly', 'vacation']
 };
 export const EXCLUSION_SYNONYMS = {
-  hoa:             ['hoa', 'homeowners association', 'home owners association', 'homeowner association'],
+  hoa:             ['hoa', 'hoas', 'homeowners association', 'home owners association', 'homeowner association'],
   student_housing: ['student housing', 'student', 'university housing', 'dorm', 'dormitory']
 };
 // Exclusion gate (975): keep the partner unless it EXCLUDES an attribute the
