@@ -182,6 +182,28 @@ export function typeGateOk(vendorTags, wantTok, syn) {
   return tags.some(t => canonType(t, syn) === wantTok);
 }
 
+// 975: property-manager rental types + partner exclusions.
+export const RENTAL_TYPE_SYNONYMS = {
+  long_term:  ['long term', 'long-term', 'ltr', 'annual', 'yearly', 'year lease', '12 month'],
+  mid_term:   ['mid term', 'mid-term', 'mtr', 'traveling nurse', 'corporate', 'furnished 30', '30 day', 'monthly furnished'],
+  short_term: ['short term', 'short-term', 'str', 'airbnb', 'vrbo', 'vacation rental', 'nightly', 'vacation']
+};
+export const EXCLUSION_SYNONYMS = {
+  hoa:             ['hoa', 'homeowners association', 'home owners association', 'homeowner association'],
+  student_housing: ['student housing', 'student', 'university housing', 'dorm', 'dormitory']
+};
+// Exclusion gate (975): keep the partner unless it EXCLUDES an attribute the
+// caller's property carries. Partner excludes nothing -> keep; caller stated no
+// attributes -> keep. Dormant until chat 5 sends need.property_attributes.
+export function exclusionGateOk(vendorExclusions, callerAttrs) {
+  const excl = asArray(vendorExclusions).map(t => canonType(t, EXCLUSION_SYNONYMS)).filter(Boolean);
+  if (!excl.length) return true;
+  const attrs = (Array.isArray(callerAttrs) ? callerAttrs : String(callerAttrs || '').split(','))
+    .map(a => canonType(a, EXCLUSION_SYNONYMS)).filter(Boolean);
+  if (!attrs.length) return true;
+  return !attrs.some(a => excl.includes(a));
+}
+
 // +18015550168 -> (801) 555-0168. Anything else is returned as given.
 export const prettyPhone = (p) => {
   const d = String(p || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
@@ -355,7 +377,8 @@ export default async function handler(req, res) {
     const requested = {
       topic: need.topic || '', level: need.level || '', service: need.service || '',
       city: need.city || '', county: need.county || '', state: need.state || '',
-      property_type: need.property_type || '', project_type: need.project_type || ''
+      property_type: need.property_type || '', project_type: need.project_type || '',
+      rental_type: need.rental_type || '', property_attributes: need.property_attributes || ''
     };
     const tKey = need.topic ? topicKey(need.topic) : '';
     const lKey = need.level ? levelKey(need.level) : '';
@@ -520,6 +543,8 @@ export default async function handler(req, res) {
     // 961: caller's stated property/project type (contractors & PMs), folded to tokens.
     const wantPropType = canonType(need.property_type, PROPERTY_TYPE_SYNONYMS);
     const wantProjType = canonType(need.project_type, PROJECT_TYPE_SYNONYMS);
+    const wantRentalType = canonType(need.rental_type, RENTAL_TYPE_SYNONYMS);  // 975: PMs
+    const callerAttrs = need.property_attributes;                               // 975: hoa / student_housing (dormant until chat 5 sends it)
     const isLocalType = LOCAL_SERVICE_HINTS.some(h => serviceWords.includes(h))
       && ![...rolesOf(serviceWords)].some(r => STATEWIDE_ROLES.has(r));
     const isStateScoped = STATE_SCOPED_HINTS.some(h => serviceWords.includes(h));
@@ -529,7 +554,7 @@ export default async function handler(req, res) {
       return mk('needs_location', [], 'needs_location: ask the caller which city or county, then look up again.');
     }
 
-    const vendors = await get(`ghl_vendor_resources?is_active=eq.true&enroll_vendor_match=eq.true&approval_status=eq.Approved&limit=200&select=ghl_record_id,company_name,business_description,company_website,company_phone,company_city,company_state,funding_financial,loan_product,deals_opportunities,team_vendors,attorney_subclass,operations,development_land,education_tech_tools,contractor_speciality,other_contractor,other_vendor_services,service_counties,service_areas,service_zip_codes,serves_statewide,serves_national,property_types,project_types`);
+    const vendors = await get(`ghl_vendor_resources?is_active=eq.true&enroll_vendor_match=eq.true&approval_status=eq.Approved&limit=200&select=ghl_record_id,company_name,business_description,company_website,company_phone,company_city,company_state,funding_financial,loan_product,deals_opportunities,team_vendors,attorney_subclass,operations,development_land,education_tech_tools,contractor_speciality,other_contractor,other_vendor_services,service_counties,service_areas,service_zip_codes,serves_statewide,serves_national,property_types,project_types,rental_types,exclusions`);
 
     // Referral recency for least-recently-referred ordering (spec section 4).
     const refs = await get('vendor_referrals?select=vendor_ghl_record_id,referral_delivered_at,created_at&order=created_at.desc&limit=1000');
@@ -649,6 +674,9 @@ export default async function handler(req, res) {
       // so they are unaffected.
       if (!typeGateOk(v.property_types, wantPropType, PROPERTY_TYPE_SYNONYMS)) continue;
       if (!typeGateOk(v.project_types, wantProjType, PROJECT_TYPE_SYNONYMS)) continue;
+      // 975: property-manager rental-type gate (same shape) + partner exclusions.
+      if (!typeGateOk(v.rental_types, wantRentalType, RENTAL_TYPE_SYNONYMS)) continue;
+      if (!exclusionGateOk(v.exclusions, callerAttrs)) continue;
 
       // Area match (reuse vendors.js logic shape).
       let geo = 0;
