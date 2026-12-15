@@ -69,6 +69,27 @@ export function sanitizeStrategies(raw) {
   return [...new Set(cleaned)].slice(0, 6); // a real caller names a handful, not a dozen
 }
 
+// 539 write-side guard. Identity resolves on phone/email, so a caller who has
+// called before is matched to their existing contact. The last name, though,
+// comes from the transcriber and is often misheard ("Borden" -> "Morning",
+// "Boarding", "Aborted"). Writing that voice name back would RENAME the
+// established contact in GHL and Supabase. This picker keeps the established
+// name unless the voice name is a safe enrichment: same first name AND strictly
+// more words (e.g. "Chris" -> "Chris Borden"). A differing or shorter voice
+// name is treated as unverified and discarded. With no established name (new
+// caller) the voice name is used unchanged. Intentional name corrections go
+// through the chat-5 spell-back path, not through a one-off mis-transcription.
+export function pickTrustedName(establishedName, voiceName) {
+  const est = String(establishedName || '').trim();
+  const voice = String(voiceName || '').trim();
+  if (!est) return voice;                 // new contact — nothing to protect
+  if (!voice) return est;                  // never blank an established name
+  const firstWord = (n) => n.split(/\s+/)[0].toLowerCase();
+  const enriches = firstWord(voice) === firstWord(est)
+    && voice.split(/\s+/).length > est.split(/\s+/).length;
+  return enriches ? voice : est;           // differing last name -> keep established
+}
+
 // This end-of-call handler intentionally waits ~8s for the GHL workflow to create the
 // contact (STEP 6) and then does the GHL v2 updates + Supabase writes (STEP 7 call-history
 // save, STEP 8 roadmap). On Vercel's 10s default that work can be killed before the STEP 7
@@ -943,8 +964,42 @@ export default async function handler(req, res) {
     const canonicalInterest = (s) => { const t = String(s || '').toLowerCase(); for (const [v, re] of INVESTING_INTEREST_OPTIONS) if (re.test(t)) return v; return ''; };
     const investingInterestsLabels = [...new Set(strategiesArray.map(canonicalInterest).filter(Boolean))];
 
+    // 539 guard: look up the established name for this phone/email BEFORE we
+    // build the GHL webhook payload, so a misheard voice last name cannot rename
+    // an existing contact. Fail-open: any miss or error leaves establishedName
+    // empty, so trustedName falls back to the raw voice name (current behavior).
+    let establishedName = '';
+    {
+      const SB_URL = process.env.SUPABASE_URL;
+      const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
+      if (SB_URL && SB_KEY && (callerPhoneDigits || callerEmail)) {
+        try {
+          const estResp = await fetch(
+            `${SB_URL}/rest/v1/contacts?select=full_name,phone,email&limit=5000`,
+            { headers: { 'Content-Type': 'application/json', 'apikey': SB_KEY, 'Authorization': `Bearer ${SB_KEY}` } }
+          );
+          const estRows = await estResp.json();
+          if (Array.isArray(estRows)) {
+            const m = estRows.find(c =>
+              (callerPhoneDigits && c.phone && c.phone.replace(/\D/g, '').slice(-10) === callerPhoneDigits) ||
+              (callerEmail && c.email && String(c.email).toLowerCase() === callerEmail.toLowerCase()));
+            if (m) establishedName = String(m.full_name || '').trim();
+          }
+        } catch (e) {
+          console.error('539 established-name lookup error:', e.message);
+        }
+      }
+    }
+    // trustedName keeps the established name unless the voice name safely enriches
+    // it (see pickTrustedName). All contact-name writes below use this, not the
+    // raw callerName, so a misheard last name never overwrites a known contact.
+    const trustedName = pickTrustedName(establishedName, callerName);
+    if (trustedName !== String(callerName || '').trim() && establishedName) {
+      console.log('539 guard: kept established name', JSON.stringify(establishedName), 'over voice name', JSON.stringify(callerName));
+    }
+
     // Split full name into first and last for GHL
-    const nameParts = callerName.trim().split(' ');
+    const nameParts = trustedName.trim().split(' ');
     const firstName = nameParts[0] || '';
     const lastName  = nameParts.slice(1).join(' ') || '';
 
@@ -1247,7 +1302,7 @@ export default async function handler(req, res) {
         await fetch(`${SUPABASE_URL}/rest/v1/contacts?id=eq.${contactId}`, {
           method: 'PATCH',
           headers: baseHeaders,
-          body: JSON.stringify({ full_name: callerName, phone: effectivePhone, updated_at: new Date().toISOString() })
+          body: JSON.stringify({ full_name: trustedName, phone: effectivePhone, updated_at: new Date().toISOString() })
         });
         console.log('Supabase contact updated:', contactId);
       } else {
@@ -1256,7 +1311,7 @@ export default async function handler(req, res) {
           method: 'POST',
           headers: baseHeaders,
           body: JSON.stringify({
-            full_name:    callerName,
+            full_name:    trustedName,
             email:        callerEmail || null,
             phone:        effectivePhone,
             profile_type: profileType,
@@ -1839,7 +1894,7 @@ export default async function handler(req, res) {
           rows.push({
             caller_contact_id: /^[0-9a-f-]{36}$/i.test(String(contactId || '')) ? contactId : null,
             caller_phone: effectivePhone || null,
-            caller_name: callerName || null,
+            caller_name: trustedName || null,
             vendor_ghl_record_id: v.id,
             vendor_company_name: v.name || null,
             vendor_category: v.service || null,
@@ -1884,7 +1939,7 @@ export default async function handler(req, res) {
                   partner_company_name:  v.name || '',
                   partner_phone:         v.phone || '',
                   vendor_ghl_record_id:  v.id || '',
-                  caller_name:           callerName || '',
+                  caller_name:           trustedName || '',
                   caller_phone:          effectivePhone || '',
                   caller_email:          callerEmail || '',
                   requested_service:     v.service || '',
