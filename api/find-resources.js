@@ -24,6 +24,7 @@
  */
 
 import { PLAIN_WORDS } from './lib/lani-catalog.js';
+import { setCors } from './lib/cors.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
@@ -251,7 +252,10 @@ const levelKey = (plain) => { const k = lc(plain); return LEVEL_KEY[k] || k.repl
 
 // ── Handler ────────────────────────────────────────────────────────────────
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // Vapi calls this server-to-server (no Origin), so the lock never affects the
+  // live tool; it stops a browser on any site from reading vendor data via the
+  // old wildcard ACAO (item 4, 2026-12-21).
+  setCors(req, res, 'POST, OPTIONS');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).end();
 
