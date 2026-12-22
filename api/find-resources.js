@@ -95,7 +95,12 @@ const ROLE_OF = {
   coach: 'coach', coaches: 'coach', bookkeeper: 'bookkeeper', accountant: 'accountant',
   custodian: 'custodian', stager: 'stager', engineer: 'engineer', surveyor: 'surveyor',
   architect: 'architect', wholesaler: 'wholesaler', designer: 'designer',
-  insurance: 'insurer', insurer: 'insurer'
+  insurance: 'insurer', insurer: 'insurer',
+  // "tax" names a kind of its own (tax pro / accountant). Without it a "real
+  // estate tax professional" request had no role, so a real-estate attorney
+  // matched on "real estate" and the tax need went unmet (1062 card 79). The
+  // real tax vendor is tagged accountant__tax_specialist, which carries 'tax'.
+  tax: 'tax', taxes: 'tax'
 };
 // Request words people say for the same thing a GHL key spells differently.
 const WORD_SYNONYM = { lawyer: 'attorney', lawyers: 'attorney', realtor: 'real estate agent', realtors: 'real estate agent', cpa: 'accountant',
@@ -115,7 +120,13 @@ const SERVICE_STOPWORDS = new Set([
   'professional', 'professionals', 'provider', 'providers', 'firm', 'group', 'business',
   // "loan"/"loans" name no kind of help on their own and used to pull
   // loan_servicing_company into every loan product request (2026-11-19).
-  'loan', 'loans'
+  'loan', 'loans',
+  // Generic dwelling / property-type nouns. Caller context like "single family
+  // home" must never let an incidental vendor word carry a match: a DSCR lender
+  // tagged heloc__home_equity matched "electrician ... single family home" on
+  // the word "home" (1062 card 75). Property type is matched from
+  // need.property_type, not from these words in the service string.
+  'home', 'homes', 'house', 'houses', 'single', 'family', 'unit', 'units', 'property', 'properties'
 ]);
 // Two-letter words that are real request terms (the VA loan product).
 const SHORT_TERMS = new Set(['va']);
@@ -741,7 +752,7 @@ export default async function handler(req, res) {
       if (serviceWords) { mx += 50; earned += svcScore >= 50 ? 50 : (svcScore >= 30 ? 30 : 0); }
       mx += 20; earned += geo >= 9 ? 20 : (geo >= 7 ? 16 : (geo >= 4 ? 12 : 5));
       const score100 = Math.round(earned / mx * 100);
-      scored.push({ v, cov, viaParent, isSub: svcScore >= 50, specific, score: rankSvc + geo, last: lastRef.get(id) ?? 0, rnd: Math.random(), score100 });
+      scored.push({ v, cov, viaParent, isSub: svcScore >= 50, specific, score: rankSvc + geo, last: lastRef.get(id) ?? 0, rnd: Math.random(), score100, isTest: isTestRecord(v.company_name) });
     }
 
     // A specific sub-type match (a broker tagged with the loan product asked for)
@@ -760,8 +771,14 @@ export default async function handler(req, res) {
     // the best one is a different kind of help, not a second option.
     const bestCov = scored.reduce((m, x) => Math.max(m, x.cov || 0), 0);
     for (let i = scored.length - 1; i >= 0; i--) if (bestCov && (scored[i].cov || 0) < bestCov / 2) scored.splice(i, 1);
-    // Rank by match score, then least-recently-referred, then random tiebreak.
-    scored.sort((a, b) => b.score - a.score || a.last - b.last || a.rnd - b.rnd);
+    // Rank real enrolled partners strictly above TESTING fixtures (1063: card 81
+    // had Insurance TESTING outrank Mariah on geo/recency). A fixture only
+    // surfaces when no real partner matches the need. No-op at go-live, when
+    // FIND_EXCLUDE_TEST_RECORDS drops TESTING records from the pool entirely.
+    // Then by match score, least-recently-referred, and a random tiebreak.
+    scored.sort((a, b) =>
+      (a.isTest ? 1 : 0) - (b.isTest ? 1 : 0)
+      || b.score - a.score || a.last - b.last || a.rnd - b.rnd);
     const outOfUtah = callerState && callerState !== 'UT';
     const top = scored.slice(0, 2).map(({ v, score100, viaParent }) => ({
       id: v.ghl_record_id, name: v.company_name,
