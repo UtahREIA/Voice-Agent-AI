@@ -51,6 +51,15 @@ function phoneHas10(v) {
 // involving a 9-property LLC"). Splitting that on commas pollutes
 // voice_agent_calls.strategies and feeds the roadmap a junk strategy. This guard
 // keeps only tag-like pieces and drops prose, so junk never persists or routes.
+// Bare "no strategy" sentinels Lani sometimes emits. They are short and read
+// like a tag, so the prose checks below miss them and they persist (call
+// 01a29b3f saved strategies=["none"], which then surfaces as the returning
+// greeting topic and in investor_profiles.investing_interests).
+const NON_STRATEGY_SENTINELS = new Set([
+  'none', 'no', 'n/a', 'na', 'n a', 'nil', 'nan', 'null', 'undefined',
+  'unknown', 'no strategy', 'no strategies', 'not applicable'
+]);
+
 // A real strategy is short (<= 5 words, <= 40 chars), has no sentence
 // punctuation, and does not read like narration.
 export function sanitizeStrategies(raw) {
@@ -58,6 +67,7 @@ export function sanitizeStrategies(raw) {
   const isProse = (s) => {
     const t = String(s).trim();
     if (!t) return true;
+    if (NON_STRATEGY_SENTINELS.has(t.toLowerCase())) return true; // bare non-strategy sentinel
     if (t.length > 40) return true;                       // long clause, not a tag
     if (t.split(/\s+/).length > 4) return true;           // real tags are <= 4 words
     if (/[;:!?]/.test(t)) return true;                    // sentence punctuation
@@ -204,6 +214,88 @@ export function buildCheckInMessage(group, firstName = '', nextNeeds = '') {
     ? `Just checking in on your next step: ${need}. How is it going?`
     : 'Just checking in on where you are with your investing goals. How is it going?';
   return `Hi ${name}, it is Lani from Utah REIA. ${tail} Reply here anytime. Mahalo.`;
+}
+
+// --- Short-call guessed-strategy guard (Dec 11 daily review) ---------------
+// On a very short call Lani sometimes INFERS a strategy the caller never named
+// and it persists, so the next call's greeting recites the wrong topic and the
+// caller has to correct it (34s "buying a duplex" call saved house_hacking;
+// the returning greeting then said "talking about house hacking"). This guard
+// keeps a strategy on a short call only when the CALLER's own words hint at it.
+// It never looks at Lani's turns, so a topic Lani introduced does not count.
+
+// Natural-language cues, in the caller's words, that corroborate a token.
+const STRATEGY_CUES = {
+  buy_and_hold:         ['buy and hold', 'buy-and-hold', 'rental', 'rent out', 'rent it', 'rent them', 'rent both', 'landlord', 'long term', 'long-term', 'hold', 'cash flow', 'cashflow'],
+  buy_and_hold_rentals: ['buy and hold', 'rental', 'rent out', 'rent them', 'rent both', 'landlord', 'long term', 'long-term', 'hold', 'cash flow', 'cashflow'],
+  fix_and_flip:         ['flip', 'fix and flip', 'fix-and-flip', 'rehab', 'renovate', 'fixer'],
+  house_hacking:        ['house hack', 'house-hack', 'househack', 'hacking'],
+  creative_financing:   ['creative financ', 'subject to', 'subject-to', 'sub2', 'sub 2', 'seller financ', 'owner financ', 'lease option', 'lease-option'],
+  passive_investing:    ['passive', 'limited partner', 'hands off', 'hands-off', 'silent partner', 'invest with'],
+  passive_investments:  ['passive', 'limited partner', 'hands off', 'hands-off', 'silent partner', 'invest with'],
+  raising_capital:      ['raise capital', 'raising capital', 'raise money', 'raising money', 'other people', 'investor money', 'opm'],
+  wholesaling:          ['wholesale', 'wholesaling', 'assign', 'assignment'],
+  wholesale:            ['wholesale', 'wholesaling', 'assign', 'assignment'],
+  brrrr:                ['brrrr', 'burr', 'refinance out'],
+  short_term_rental:    ['short term', 'short-term', 'airbnb', 'air bnb', 'vacation rental', 'vrbo', 'str'],
+  notes_lending:        ['note', 'notes', 'lending', 'private lend', 'trust deed'],
+  notes_and_lending:    ['note', 'notes', 'lending', 'private lend', 'trust deed'],
+  syndications_and_funds: ['syndicat', 'fund'],
+  syndication_and_funds:  ['syndicat', 'fund'],
+  commercial:           ['commercial', 'office', 'retail', 'industrial', 'warehouse', 'multifamily', 'multi family', 'multi-family', 'apartment'],
+  development:          ['develop', 'ground up', 'ground-up', 'new construction']
+};
+
+// Lowercased concatenation of only the caller's ("User:") transcript turns.
+// Vapi end-of-call transcripts are newline-separated "AI: ..." / "User: ..."
+// lines; we drop the AI lines so a topic Lani raised cannot corroborate itself.
+export function callerWords(transcript) {
+  return String(transcript || '')
+    .split(/\r?\n/)
+    .filter(line => /^\s*user\s*:/i.test(line))
+    .map(line => line.replace(/^\s*user\s*:/i, ' '))
+    .join(' ')
+    .toLowerCase();
+}
+
+// Calls at or over this many seconds are trusted as-is; only shorter calls are
+// guarded, matching the "under about a minute" intent of the review note.
+const SHORT_CALL_FLOOR_SECS = 60;
+
+// Drop strategies the caller never hinted at, but ONLY on short calls. On calls
+// at/over the floor, or when the duration is unknown, or when there is no caller
+// text to check, strategies pass through unchanged (never strip on a guess).
+export function filterShortCallStrategies(strategiesArray, opts = {}) {
+  const { callDurationSecs = null, transcript = '' } = opts;
+  const arr = Array.isArray(strategiesArray) ? strategiesArray : [];
+  const dur = Number(callDurationSecs);
+  if (!Number.isFinite(dur) || dur <= 0 || dur >= SHORT_CALL_FLOOR_SECS) return arr;
+  const said = callerWords(transcript);
+  if (!said.trim()) return arr;            // no caller words captured -> do not strip
+  return arr.filter(tok => {
+    const key = String(tok || '').toLowerCase().trim();
+    if (!key) return false;
+    const phrases = STRATEGY_CUES[key] || [key.replace(/_/g, ' ')];
+    return phrases.some(p => said.includes(p));
+  });
+}
+
+// Call duration in whole seconds from a Vapi end-of-call payload, or null.
+// Mirrors the fallback chain the STEP 7 write uses (durationSeconds, then
+// durationMs, then endedAt - startedAt).
+export function callDurationSecsFromPayload(payload) {
+  const msg = (payload && payload.message) || {};
+  const dSecs = Number(msg.durationSeconds);
+  if (Number.isFinite(dSecs) && dSecs > 0) return Math.round(dSecs);
+  const dMs = Number(msg.durationMs);
+  if (Number.isFinite(dMs) && dMs > 0) return Math.round(dMs / 1000);
+  const s = msg.startedAt || msg.call?.startedAt || payload?.call?.startedAt || null;
+  const e = msg.endedAt   || msg.call?.endedAt   || payload?.call?.endedAt   || null;
+  if (s && e) {
+    const n = Math.round((new Date(e) - new Date(s)) / 1000);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 // This end-of-call handler intentionally waits ~8s for the GHL workflow to create the
@@ -1063,7 +1155,14 @@ export default async function handler(req, res) {
     // GHL and Supabase expect an array. sanitizeStrategies drops any prose Lani
     // folded into this field (bug 698) so junk never reaches voice_agent_calls,
     // the investor profile, or the roadmap's primary-strategy input.
-    const strategiesArray = sanitizeStrategies(strategies);
+    // Short-call guess guard (Dec 11 daily review): on calls under a minute,
+    // drop any strategy the caller never hinted at in their own words, so a
+    // topic Lani merely raised does not persist and get recited next call.
+    const strategyTranscript = String(payload.message?.artifact?.transcript || payload.message?.transcript || payload.artifact?.transcript || '');
+    const strategiesArray = filterShortCallStrategies(
+      sanitizeStrategies(strategies),
+      { callDurationSecs: callDurationSecsFromPayload(payload), transcript: strategyTranscript }
+    );
 
     // Canonicalize whatever strategy wording Lani extracted to the EXACT GHL
     // "What type of investing are you most interested in?" option VALUES (keys)
