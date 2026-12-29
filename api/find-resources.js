@@ -25,6 +25,7 @@
 
 import { PLAIN_WORDS } from './lib/lani-catalog.js';
 import { setCors } from './lib/cors.js';
+import { checkRateLimit } from './lib/rate-limit.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
@@ -281,6 +282,16 @@ export default async function handler(req, res) {
     if (toolCallId) return res.status(200).json({ results: [{ toolCallId, result }] });
     return res.status(200).json({ result });
   };
+
+  // Bot/abuse throttle (d3). Per-IP, fail-open; skips the expensive Supabase
+  // matching for a flood from one IP. Returns a soft tool result (not a 429) so a
+  // throttled call never breaks mid-conversation. Vapi's low real volume stays far
+  // under the limit; tune with RATE_LIMIT_* env (allowlist Vapi's IP if ever needed).
+  const rl = await checkRateLimit(req, 'find-resources');
+  if (rl.limited) {
+    console.warn(`find-resources rate_limited ip=${rl.ip || '?'} count=${rl.count}/${rl.limit}`);
+    return reply({ status: 'rate_limited', message: 'A lot of lookups are coming in right now. Please try again in a moment.' });
+  }
 
   function extractArgs(body) {
     try {
