@@ -16,6 +16,8 @@
 
 ## Architecture
 
+> **V1 note.** The diagram, tool table, and pre-call flow below describe the **retired V1** agent. V1 was sunset: `/api/context`, `/api/intake`, `/api/vendors`, `/api/education`, and `/api/caller-history` no longer exist. V2 uses the single `find_resources` tool (`/api/find-resources`) and the `public/index-new.html` widget, with `/api/member-lookup` for the pre-call profile. These sections are pending a rewrite.
+
 ```
 Caller → index.html (GHL Funnel)
            ├── /api/context       — loads liveContext (vendors, educators, events, tools)
@@ -62,10 +64,8 @@ Voice-Agent-AI/
 │   └── workflows/
 │       └── sync-ghl-objects.yml  # GitHub Actions backup sync (runs nightly at 9:15 PM MDT)
 ├── public/
-│   ├── index.html            # Voice agent widget (live agent)
-│   ├── index-new.html        # Voice agent widget (V2 agent)
+│   ├── index-new.html        # Voice agent widget (the live V2 widget)
 │   └── dashboard.html        # Chris metrics dashboard
-├── index.html                # Voice agent widget page
 ├── vercel.json               # Vercel deployment config
 ├── package.json              # Must include "type": "module" for ESM support on Vercel
 └── README.md
