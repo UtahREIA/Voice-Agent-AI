@@ -17,6 +17,7 @@
  */
 
 import { setCors } from './lib/cors.js';
+import { checkRateLimit } from './lib/rate-limit.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
@@ -27,6 +28,11 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'GET') return res.status(405).json({ ok: false, error: 'Use GET' });
   if (!SUPABASE_URL || !SUPABASE_KEY) return res.status(200).json({ ok: false, error: 'Supabase not configured' });
+
+  // Bot/abuse throttle (d3). This diagnostic endpoint is unauthenticated and reads
+  // Supabase; per-IP limit (fail-open) stops a scraper hammering it. Tunable via RATE_LIMIT_* env.
+  const rl = await checkRateLimit(req, 'gaps');
+  if (rl.limited) return res.status(429).json({ ok: false, error: 'rate_limited' });
 
   const days  = Math.max(parseInt(req.query?.days, 10) || 90, 1);
   const limit = Math.min(parseInt(req.query?.limit, 10) || 500, 2000);
