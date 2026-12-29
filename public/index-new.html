@@ -901,29 +901,18 @@ async function startCall() {
     }
 
     // Arm the connect watchdog: if Lani has not spoken within the budget
-    // (covers context fetch + member lookup + connect + first speech), assume a
+    // (covers member lookup + connect + first speech), assume a
     // provider-side fault and show the calm "temporarily unavailable" panel.
     clearConnectWatchdog();
     connectWatchdog = setTimeout(() => {
       if (!assistantSpoke) showConnectTrouble('timeout');
     }, CONNECT_TIMEOUT_MS);
 
-    // Fetch live context from Supabase before starting the call
-    let contextBlock = '';
-    try {
-      const ctxResp = await fetch('https://voice-agent-ai-nu.vercel.app/api/context', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
-      });
-      if (ctxResp.ok) {
-        const ctxData = await ctxResp.json();
-        contextBlock = ctxData.result || '';
-        log('Live context loaded', 'ok');
-      }
-    } catch(e) {
-      log('Context fetch failed - using fallback: ' + e.message);
-    }
+    // The V1 /api/context endpoint was retired in the sunset, so this used to be
+    // a fetch that always 404ed and added a failed round-trip to call start. The
+    // live member profile now comes from /api/member-lookup below. contextBlock
+    // stays an empty string so the liveContext assembly downstream is unchanged.
+    const contextBlock = '';
 
     // Pre-call member lookup using phone number if provided
     let memberProfileBlock = '';

@@ -17,10 +17,12 @@ GitHub repo **must stay public** (Vercel Hobby plan blocks collaborator deploys 
 
 ## Key files
 
-- `api/intake.js` — decides the next question or the routing action. Called by the Vapi `getIntakeRouting` tool after every caller answer.
+- `api/find-resources.js` — the single V2 routing/resource endpoint. Called by the Vapi `find_resources` tool; scores and returns matched vendors, education, tools, and events.
 - `api/ghl-sync.js` — end-of-call sync. Forks vendor vs investor, pushes to GHL, writes call records.
-- `api/resources.js` — combined resource stack (vendors, education, mentors, tools, events). Returns up to 5.
-- `index.html` — web call widget. **Overrides the Vapi dashboard greeting** via `overrides.firstMessage`.
+- `api/member-lookup.js` — pre-call lookup the widget calls to recognize a returning caller; returns the member profile the greeting and `liveContext` use.
+- `public/index-new.html` — web call widget. **Overrides the Vapi dashboard greeting** via `overrides.firstMessage`.
+
+> **V1 note.** `api/intake.js`, `api/resources.js`, `api/education.js`, `api/vendors.js` and the `getIntakeRouting` / `getEducationMatch` / `getVendorMatch` tools were retired in the V1 sunset. Sections below that still describe them — the three-coupled-layers / `dimensions` model, paths A/B/V, and the four stage/strategy vocabularies — document the **retired V1 architecture** and are pending a separate rewrite. V2 is a single `find_resources` tool.
 
 ## Architecture rules
 
@@ -122,7 +124,7 @@ Tier is `vendor_enroll` (no leading number) so it can't collide with `3_educator
 
 - **Written form is always "Utah REIA".** Pronunciation ("REEAH") is handled at the ElevenLabs voice layer via a pronunciation rule, NOT by misspelling it in the prompt. The old "REE-AH" hack is gone.
 - Agent name is **Lani**. Older docs and some GHL/Supabase references still say "Nani" and need a sweep.
-- `index.html` greeting strings are **single-quoted JS**. No apostrophes, or the whole script breaks silently. Use "I am Lani", never "I'm Lani".
+- `public/index-new.html` greeting strings are **single-quoted JS**. No apostrophes, or the whole script breaks silently. Use "I am Lani", never "I'm Lani".
 - Closing word is **"Mahalo"** and nothing else. Never Goodbye/Bye/Take care.
 - Never read URLs aloud. They go in the follow-up SMS.
 - No em dashes in any output.
