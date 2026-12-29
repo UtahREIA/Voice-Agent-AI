@@ -33,6 +33,7 @@
 
 import { rebuildLaniPrompt } from './lib/lani-prompt.js';
 import { generatePartnerReports } from './lib/partner-report.js';
+import { generateFollowUps } from './lib/follow-up-run.js';
 
 // Never throws: a prompt rebuild problem must not fail a sync.
 async function safeLaniRebuild(trigger, opts = {}) {
@@ -50,6 +51,16 @@ async function safePartnerReports(trigger) {
     return await generatePartnerReports({ trigger });
   } catch (e) {
     console.error('PARTNER REPORT | threw | ' + trigger + ' | ' + e.message);
+    return { ok: false, error: e.message };
+  }
+}
+
+// Never throws: the daily follow-up run must not fail the nightly sync.
+async function safeFollowUpRun(trigger) {
+  try {
+    return await generateFollowUps({ trigger });
+  } catch (e) {
+    console.error('FOLLOW-UP RUN | threw | ' + trigger + ' | ' + e.message);
     return { ok: false, error: e.message };
   }
 }
@@ -387,13 +398,19 @@ export default async function handler(req, res) {
         partnerReport = await safePartnerReports('nightly');
       }
 
+      // Every night: draft + queue post-call follow-ups whose touch day has arrived
+      // (items 1086 / 900). Folded into this cron (Hobby cron cap). Inert until
+      // GHL_FOLLOWUP_WEBHOOK_URL is set; never fails the sync.
+      const followUps = await safeFollowUpRun('nightly');
+
       return res.status(200).json({
         ok: true,
         synced_at: new Date().toISOString(),
         events: eventsResult,
         objects: objectResults,
         lani_prompt: { ok: laniPrompt.ok, status: laniPrompt.status || null, error: laniPrompt.error || null },
-        partner_report: partnerReport
+        partner_report: partnerReport,
+        follow_ups: followUps
       });
     } catch (e) {
       console.error('Event sync GET error:', e.message);
