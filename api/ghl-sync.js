@@ -51,6 +51,15 @@ function phoneHas10(v) {
 // involving a 9-property LLC"). Splitting that on commas pollutes
 // voice_agent_calls.strategies and feeds the roadmap a junk strategy. This guard
 // keeps only tag-like pieces and drops prose, so junk never persists or routes.
+// Bare "no strategy" sentinels Lani sometimes emits. They are short and read
+// like a tag, so the prose checks below miss them and they persist (call
+// 01a29b3f saved strategies=["none"], which then surfaces as the returning
+// greeting topic and in investor_profiles.investing_interests).
+const NON_STRATEGY_SENTINELS = new Set([
+  'none', 'no', 'n/a', 'na', 'n a', 'nil', 'nan', 'null', 'undefined',
+  'unknown', 'no strategy', 'no strategies', 'not applicable'
+]);
+
 // A real strategy is short (<= 5 words, <= 40 chars), has no sentence
 // punctuation, and does not read like narration.
 export function sanitizeStrategies(raw) {
@@ -58,6 +67,7 @@ export function sanitizeStrategies(raw) {
   const isProse = (s) => {
     const t = String(s).trim();
     if (!t) return true;
+    if (NON_STRATEGY_SENTINELS.has(t.toLowerCase())) return true; // bare non-strategy sentinel
     if (t.length > 40) return true;                       // long clause, not a tag
     if (t.split(/\s+/).length > 4) return true;           // real tags are <= 4 words
     if (/[;:!?]/.test(t)) return true;                    // sentence punctuation
