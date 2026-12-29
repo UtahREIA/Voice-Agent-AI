@@ -100,6 +100,122 @@ export function pickTrustedName(establishedName, voiceName) {
   return enriches ? voice : est;           // differing last name -> keep established
 }
 
+// --- Follow-up grouping (backlog item 1086) --------------------------------
+// Inference-only: at end-of-call, pick a follow-up cadence group, draft a
+// check-in SMS, and summarise "next needs" from fields the call already
+// produced. Nothing new is collected and nothing is sent here. The group maps
+// to a row in the follow_up_timing table; a separate GHL workflow (pending
+// Chris) is what actually sends the text / makes the task / creates a review.
+//
+// Priority is first-match-wins. "delivered" = the call produced something
+// actionable (a vendor match, an educator match, or a recommended next step).
+//   vendor       -> vendor-enrollment fork (no caller check-in)
+//   hangup       -> nothing delivered AND the call was cut short (no text)
+//   cannot_place -> nothing delivered but the call ran a real conversation
+//   urgent       -> delivered AND the caller signalled a deadline/emergency
+//   acting_now / preparing / deciding -> delivered, mapped from investor stage
+//
+// NOT inferred here: 'member'. Member status is not on the structured payload
+// at end-of-call, so suppressing check-ins for existing members must happen in
+// the GHL workflow (via the member tag), not in this function.
+const FOLLOWUP_URGENT_PATTERNS = [
+  'deadline', 'closing', 'close by', 'under contract', 'time sensitive',
+  'time-sensitive', 'asap', 'urgent', 'emergency', 'right away', 'immediately',
+  'this week', 'by friday', 'by monday', 'by the end of', 'days to close',
+  'foreclosure', 'pre-foreclosure', 'preforeclosure', 'short sale', 'auction',
+  'eviction', 'leak', 'flood', 'burst pipe', 'no heat', 'tenant emergency'
+];
+
+// Vapi investorStage output (and lowercase variants) -> follow-up cadence.
+const FOLLOWUP_STAGE_TO_GROUP = {
+  'exploring': 'deciding',
+  'exploring / new': 'deciding',
+  'getting started': 'preparing',
+  'active investor': 'acting_now',
+  'active': 'acting_now',
+  'experienced investor': 'acting_now',
+  'experienced': 'acting_now',
+  'veteran': 'acting_now'
+};
+
+// endedReason substrings that mean the call was cut short (technical drop or a
+// quick bail), as opposed to a normal end. 'customer-ended-call' is NOT here:
+// it is the ordinary way almost every completed call ends, so it cannot flag a
+// hangup on its own.
+const FOLLOWUP_CUTSHORT_REASONS = [
+  'did-not-answer', 'silence', 'no-speech', 'error', 'provider',
+  'disconnect', 'failed', 'timed-out'
+];
+
+export function pickFollowUpGroup(input = {}) {
+  const {
+    isVendor = false,
+    investorStage = '',
+    blocker = '',
+    goals = '',
+    summary = '',
+    recommendedNext = '',
+    vendorMatches = '',
+    educatorMatch = '',
+    endedReason = '',
+    callDurationSecs = null
+  } = input;
+
+  if (isVendor) return 'vendor';
+
+  const delivered = Boolean(
+    String(vendorMatches || '').trim() ||
+    String(educatorMatch || '').trim() ||
+    String(recommendedNext || '').trim()
+  );
+
+  if (!delivered) {
+    const er = String(endedReason || '').toLowerCase();
+    const dur = Number(callDurationSecs);
+    const cutShort =
+      FOLLOWUP_CUTSHORT_REASONS.some(r => er.includes(r)) ||
+      (Number.isFinite(dur) && dur > 0 && dur < 25) ||
+      (!er && !investorStage && !blocker && !goals && !summary);
+    return cutShort ? 'hangup' : 'cannot_place';
+  }
+
+  const haystack = [blocker, goals, summary, recommendedNext]
+    .map(s => String(s || '').toLowerCase()).join(' ');
+  if (FOLLOWUP_URGENT_PATTERNS.some(p => haystack.includes(p))) return 'urgent';
+
+  const key = String(investorStage || '').trim().toLowerCase();
+  return FOLLOWUP_STAGE_TO_GROUP[key] || 'deciding';
+}
+
+// A compact, machine-usable "what they need next" line for the team / workflow.
+// Prefers the recommended next step, else falls back to the concrete signals.
+export function buildNextNeeds(input = {}) {
+  const { recommendedNext = '', blocker = '', goals = '', specificNeed = '' } = input;
+  const rec = String(recommendedNext || '').trim();
+  if (rec) return rec.replace(/\s+/g, ' ').slice(0, 500);
+  const parts = [specificNeed, blocker, goals]
+    .map(s => String(s || '').trim()).filter(Boolean);
+  return parts.join('; ').replace(/\s+/g, ' ').slice(0, 500);
+}
+
+// SMS check-in DRAFT. Only the text-sending cadences get one; vendor / hangup
+// return ''. This is a safe fallback only — final copy belongs to the brand
+// voice and the GHL workflow may override it. No URLs (they ride a separate
+// link step) and no em dashes, per the house rules.
+export function buildCheckInMessage(group, firstName = '', nextNeeds = '') {
+  const textGroups = new Set(['urgent', 'acting_now', 'preparing', 'deciding', 'cannot_place']);
+  if (!textGroups.has(group)) return '';
+  const name = String(firstName || '').trim().split(/\s+/)[0] || 'there';
+  const need = String(nextNeeds || '').trim().replace(/\s+/g, ' ').slice(0, 180);
+  if (group === 'cannot_place') {
+    return `Hi ${name}, it is Lani from Utah REIA. I am still working on finding the right person for what you need. Reply here and the team will help you directly. Mahalo.`;
+  }
+  const tail = need
+    ? `Just checking in on your next step: ${need}. How is it going?`
+    : 'Just checking in on where you are with your investing goals. How is it going?';
+  return `Hi ${name}, it is Lani from Utah REIA. ${tail} Reply here anytime. Mahalo.`;
+}
+
 // --- Short-call guessed-strategy guard (Dec 11 daily review) ---------------
 // On a very short call Lani sometimes INFERS a strategy the caller never named
 // and it persists, so the next call's greeting recites the wrong topic and the
@@ -782,6 +898,9 @@ export default async function handler(req, res) {
               vapi_call_id: vapiCallId,
               call_duration_secs: durationV,
               ended_reason: endedReason || null,   // 912: completion signal for recall
+              follow_up_group: 'vendor',           // 1086: vendors route through the vetting gate, no caller check-in
+              check_in_message: null,              // 1086
+              next_needs: null,                    // 1086
               created_at: new Date().toISOString(),
               updated_at: new Date().toISOString()
             })
@@ -1846,6 +1965,30 @@ export default async function handler(req, res) {
         // it as a string on the end-of-call artifact. Capped to keep rows small.
         const transcriptText = String(payload.message?.artifact?.transcript || payload.message?.transcript || payload.artifact?.transcript || '').slice(0, 60000);
 
+        // 1086: inference-only follow-up grouping. Picks a cadence group from
+        // what the call already produced, drafts a check-in SMS, and summarises
+        // the next need. Dormant until the GHL follow-up workflow reads these.
+        const recommendedForFollowUp = structured.recommendedNextStep || recommendedNextStep;
+        const followUpGroup = pickFollowUpGroup({
+          isVendor: false,
+          investorStage,
+          blocker,
+          goals,
+          summary,
+          recommendedNext: recommendedForFollowUp,
+          vendorMatches: vendorMatchesResolved,
+          educatorMatch: matchedEducatorName,
+          endedReason,
+          callDurationSecs
+        });
+        const nextNeeds = buildNextNeeds({
+          recommendedNext: recommendedForFollowUp,
+          blocker,
+          goals,
+          specificNeed
+        });
+        const checkInMessage = buildCheckInMessage(followUpGroup, nameForRecord, nextNeeds);
+
         const callRecord = {
           contact_id:       contactId || null,
           ghl_contact_id:   ghlContactId || null,   // 870: link call to GHL contact (nightly backfill fills new callers)
@@ -1874,6 +2017,9 @@ export default async function handler(req, res) {
           vapi_call_id:     payload.message?.call?.id || payload.call?.id || null,
           call_duration_secs: callDurationSecs,
           ended_reason:     endedReason || null,   // 912: lets recall tell a completed call from a cut-short one
+          follow_up_group:  followUpGroup,          // 1086: inference-only cadence bucket
+          check_in_message: checkInMessage || null, // 1086: draft check-in SMS (text groups only)
+          next_needs:       nextNeeds || null,      // 1086: compact "what they need next"
           created_at:       new Date().toISOString(),
           updated_at:       new Date().toISOString()
         };
