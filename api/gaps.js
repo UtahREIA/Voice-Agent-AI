@@ -16,11 +16,14 @@
  * it occurs, with up to 5 sample verbatim caller needs per group.
  */
 
+import { setCors } from './lib/cors.js';
+
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // Lock to our sites instead of the old wildcard ACAO (item 4, 2026-12-21).
+  setCors(req, res, 'GET, OPTIONS');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'GET') return res.status(405).json({ ok: false, error: 'Use GET' });
   if (!SUPABASE_URL || !SUPABASE_KEY) return res.status(200).json({ ok: false, error: 'Supabase not configured' });
