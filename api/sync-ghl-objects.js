@@ -34,6 +34,7 @@
 import { rebuildLaniPrompt } from './lib/lani-prompt.js';
 import { generatePartnerReports } from './lib/partner-report.js';
 import { generateFollowUps } from './lib/follow-up-run.js';
+import { syncFieldOptions } from './lib/field-options.js';
 
 // Never throws: a prompt rebuild problem must not fail a sync.
 async function safeLaniRebuild(trigger, opts = {}) {
@@ -385,6 +386,9 @@ export default async function handler(req, res) {
         }
       }
 
+      // Service choices on the Vendor Partner object, so a new one is never missed.
+      const fieldOptions = await syncFieldOptions({ supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_KEY, ghlKey: GHL_API_KEY, locationId: GHL_LOC_ID });
+
       // Nightly run finished: rebuild the Lani V2 prompt from the fresh data.
       const laniPrompt = await safeLaniRebuild('nightly');
 
@@ -408,6 +412,7 @@ export default async function handler(req, res) {
         synced_at: new Date().toISOString(),
         events: eventsResult,
         objects: objectResults,
+        field_options: fieldOptions,
         lani_prompt: { ok: laniPrompt.ok, status: laniPrompt.status || null, error: laniPrompt.error || null },
         partner_report: partnerReport,
         follow_ups: followUps

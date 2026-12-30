@@ -98,6 +98,7 @@ const ROLE_OF = {
   custodian: 'custodian', stager: 'stager', engineer: 'engineer', surveyor: 'surveyor',
   architect: 'architect', wholesaler: 'wholesaler', designer: 'designer',
   insurance: 'insurer', insurer: 'insurer',
+  photographer: 'photographer', videographer: 'photographer', coordinator: 'coordinator', assistant: 'assistant', assistants: 'assistant',
   // "tax" names a kind of its own (tax pro / accountant). Without it a "real
   // estate tax professional" request had no role, so a real-estate attorney
   // matched on "real estate" and the tax need went unmet (1062 card 79). The
@@ -106,7 +107,9 @@ const ROLE_OF = {
 };
 // Request words people say for the same thing a GHL key spells differently.
 const WORD_SYNONYM = { lawyer: 'attorney', lawyers: 'attorney', realtor: 'real estate agent', realtors: 'real estate agent', cpa: 'accountant',
-  dispute: 'litigation', lawsuit: 'litigation', sue: 'litigation' };
+  dispute: 'litigation', lawsuit: 'litigation', sue: 'litigation',
+  fence: 'fencing', fences: 'fencing', window: 'window', windows: 'window', paver: 'paving', deck: 'deck', decks: 'deck',
+  exterminator: 'pest control', asphalt: 'asphalt', excavator: 'excavation', videographer: 'videographer' };
 // Roles whose vendors serve the whole state, so a request naming one is never a
 // local service even if it also mentions a local word ("lawyer for a contractor dispute").
 const STATEWIDE_ROLES = new Set(['attorney', 'lender', 'broker', 'accountant', 'advisor', 'custodian', 'bookkeeper']);
@@ -123,6 +126,8 @@ const SERVICE_STOPWORDS = new Set([
   // "loan"/"loans" name no kind of help on their own and used to pull
   // loan_servicing_company into every loan product request (2026-11-19).
   'loan', 'loans',
+  // "installer" is on several trades; the thing being installed carries the match.
+  'installer', 'installers', 'install', 'installation',
   // Generic dwelling / property-type nouns. Caller context like "single family
   // home" must never let an incidental vendor word carry a match: a DSCR lender
   // tagged heloc__home_equity matched "electrician ... single family home" on
@@ -142,11 +147,44 @@ const LOCAL_SERVICE_HINTS = [
   'appraiser', 'inspector', 'inspection', 'stager', 'staging', 'leasing agent',
   'property manager', 'property management', 'cleaning', 'co-host', 'cohost', 'turnover',
   'furniture', 'permit consultant', 'agent', 'wholesaler', 'bird dog', 'surveyor',
-  'engineer', 'geotech', 'environmental', 'zoning'
+  'engineer', 'geotech', 'environmental', 'zoning',
+  // Trades added to GHL in December 2026.
+  'asbestos', 'meth remediation', 'meth clean', 'countertop', 'deck', 'patio', 'excavat', 'grading', 'fenc',
+  'fire sprinkler', 'garage door', 'shower door', 'gutter', 'insulation', 'masonry', 'paving', 'asphalt',
+  'pest control', 'exterminator', 'railing', 'siding', 'finish carpenter', 'window install', 'door install'
 ];
 // Out-of-Utah: these vendor kinds are state-regulated, so warn coverage may not
 // extend to the caller's state (spec section 4).
 const STATE_SCOPED_HINTS = ['lend', 'loan', 'mortgage', 'attorney', 'legal', 'insurance', 'title', 'escrow'];
+
+// Two services can share a word and still be different kinds of help. Returns
+// false when this GHL value is the wrong one of the pair for the request:
+//   life / health insurance        vs property insurance
+//   commercial inspector/appraiser vs residential
+//   commercial real estate broker  vs commercial mortgage broker
+//   estate planning attorney       vs real estate attorney
+const insuranceKind = (t) => /\blife\b/.test(t) ? 'life' : /\b(health|medical|dental|vision)\b/.test(t) ? 'health' : 'property';
+export function sameKind(token, request, propertyType = '') {
+  const t = String(token || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const q = String(request || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  // An insurance request only ever matches insurance ("life insurance agent" is
+  // not a real estate agent, "health insurance broker" is not a mortgage broker).
+  if (/\binsurance\b/.test(q) && !/\binsurance\b/.test(t)) return false;
+  if (/\binsurance\b/.test(t) && insuranceKind(t) !== insuranceKind(q)) return false;
+  // Lawn pests are not house pests.
+  if (/\blawn\b/.test(t) && !/\b(lawns?|yards?|grass|turf|landscap\w*)\b/.test(q)) return false;
+  const asksCommercial = /\b(commercial|retail|office|industrial|warehouse|apartments?)\b/.test(q)
+    || propertyType === 'commercial' || propertyType === 'apartments';
+  if (/^(inspector|appraiser) commercial\b/.test(t)) return asksCommercial;
+  if (/^(home inspector|appraiser)$/.test(t)) return !asksCommercial;
+  const asksLoan = /\b(mortgage|loans?|lend\w*|financ\w*|refi\w*|sba|dscr)\b/.test(q);
+  if (/^commercial broker$/.test(t)) return asksCommercial && !asksLoan;
+  if (/^commercial mortgage\b/.test(t) && !asksLoan && /\b(broker|agent|realtor)\b/.test(q)) return false;
+  const asksEstate = /\b(estate plan\w*|living trusts?|family trusts?|trust attorney|estate and trust|probate)\b/.test(q);
+  if (/^estate trust\b/.test(t)) return asksEstate;
+  if (asksEstate && /\battorney$/.test(t)) return false;
+  return true;
+}
 
 const asArray = (v) => Array.isArray(v) ? v : (v === null || v === undefined || v === '' ? [] : [v]);
 const lc = (v) => String(v || '').toLowerCase().trim();
@@ -707,7 +745,7 @@ export default async function handler(req, res) {
     // distinctive term; otherwise the share of ALL request terms it accounts for,
     // so "real estate agent" fully covered beats "real estate" alone.
     const coverage = (val, isParent) => {
-      if (!allTerms.length || !roleOk(val)) return 0;
+      if (!allTerms.length || !roleOk(val) || !sameKind(val, serviceWords, wantPropType)) return 0;
       const ws = rawWords(val);
       const covers = (t) => ws.some(w => wordMatch(w, t));
       if (isParent) {
@@ -729,7 +767,7 @@ export default async function handler(req, res) {
       const want = allTerms.filter(t => !FILLER.has(t));
       if (!want.length) return false;
       return String(text || '').split(/[,;\n]/).map(x => lc(x)).filter(Boolean)
-        .some(item => roleOk(item) && want.every(t => rawWords(item).some(w => wordMatch(w, t))));
+        .some(item => roleOk(item) && sameKind(item, serviceWords, wantPropType) && want.every(t => rawWords(item).some(w => wordMatch(w, t))));
     };
     const scored = [];
     for (const v of vendors) {
