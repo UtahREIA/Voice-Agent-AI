@@ -219,6 +219,45 @@ export function exclusionGateOk(vendorExclusions, callerAttrs) {
   return !attrs.some(a => excl.includes(a));
 }
 
+// ── Exact-problem match (partner profiles) ─────────────────────────────────
+// Chris approves a profile per partner; each approved problem is one row in
+// partner_situations (situation_key from situation_library, level core|can_help).
+// need.problem is the caller's problem, one of those keys.
+//
+// Problems only a specialist can take. A partner whose profile holds nothing but
+// these must not surface for a plain request: "mortgage broker" for a first rental
+// used to return Newmark, whose loans start at $5M.
+const SPECIALIST_PROBLEMS = new Set(['commercial_loan']);
+const SPECIALIST_WORDS = /\b(commercial|apartments?|multi[- ]?family|agency|fannie|freddie|hud)\b/i;
+const toAmount = (v) => {
+  if (v === null || v === undefined || v === '') return 0;
+  const m = String(v).toLowerCase().replace(/[$,\s]/g, '').match(/^(\d+(?:\.\d+)?)(k|m|million|thousand)?/);
+  if (!m) return 0;
+  const mult = !m[2] ? 1 : (m[2][0] === 'm' ? 1e6 : 1e3);
+  return Number(m[1]) * mult;
+};
+// Decide what a partner's profile says about this request.
+//   { keep, tier, closest, minNote }  tier: 2 core, 1 can_help, 0 no profile or no problem sent
+// Wrong partner is worse than nobody (Chris), so a profile that does not list the
+// caller's problem drops the partner. Only an urgent call may still get them, as
+// the closest fit. A partner with no profile yet is matched the old way.
+export function profileVerdict(rows, { problem = '', urgent = false, amount = 0, serviceWords = '', propertyType = '' } = {}) {
+  const list = asArray(rows);
+  const none = { keep: true, tier: 0, closest: false, minNote: '' };
+  if (!list.length) return none;
+  if (!problem) {
+    const onlySpecialist = list.every(x => SPECIALIST_PROBLEMS.has(x.situation_key));
+    const askedSpecialist = SPECIALIST_WORDS.test(serviceWords) || propertyType === 'apartments' || propertyType === 'commercial';
+    return onlySpecialist && !askedSpecialist ? { ...none, keep: false } : none;
+  }
+  const hits = list.filter(x => x.situation_key === problem);
+  if (!hits.length) return urgent ? { ...none, closest: true } : { ...none, keep: false };
+  const ok = hits.filter(x => !amount || !Number(x.min_amount) || amount >= Number(x.min_amount));
+  if (!ok.length) return { ...none, keep: false }; // too small for this partner, urgent or not
+  const hit = ok.find(x => x.level === 'core') || ok[0];
+  return { keep: true, tier: hit.level === 'core' ? 2 : 1, closest: false, minNote: hit.min_note || '' };
+}
+
 // +18015550168 -> (801) 555-0168. Anything else is returned as given.
 export const prettyPhone = (p) => {
   const d = String(p || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
@@ -406,7 +445,8 @@ export default async function handler(req, res) {
       topic: need.topic || '', level: need.level || '', service: need.service || '',
       city: need.city || '', county: need.county || '', state: need.state || '',
       property_type: need.property_type || '', project_type: need.project_type || '',
-      rental_type: need.rental_type || '', property_attributes: need.property_attributes || ''
+      rental_type: need.rental_type || '', property_attributes: need.property_attributes || '',
+      problem: need.problem || ''
     };
     const tKey = need.topic ? topicKey(need.topic) : '';
     const lKey = need.level ? levelKey(need.level) : '';
@@ -601,6 +641,26 @@ export default async function handler(req, res) {
 
     const vendors = await get(`ghl_vendor_resources?is_active=eq.true&enroll_vendor_match=eq.true&approval_status=eq.Approved&limit=200&select=ghl_record_id,company_name,business_description,company_website,company_phone,company_city,company_state,funding_financial,loan_product,deals_opportunities,team_vendors,attorney_subclass,operations,development_land,education_tech_tools,contractor_speciality,other_contractor,other_vendor_services,service_counties,service_areas,service_zip_codes,serves_statewide,serves_national,property_types,project_types,rental_types,exclusions`);
 
+    // Approved partner profiles, and which problems count as urgent. Both fail
+    // open: with no rows every partner is matched the old way.
+    const [profileRows, problemRows] = await Promise.all([
+      get('partner_situations?is_active=eq.true&select=*&limit=2000'),
+      get('situation_library?is_active=eq.true&select=key,urgent&limit=500')
+    ]);
+    const profiles = new Map();
+    for (const row of profileRows) {
+      const id = row.ghl_vendor_resource_id; if (!id) continue;
+      if (!profiles.has(id)) profiles.set(id, []);
+      profiles.get(id).push(row);
+    }
+    // An unknown key is ignored rather than allowed to drop every profiled partner.
+    const askedProblem = lc(need.problem);
+    const problemRow = problemRows.find(x => x.key === askedProblem);
+    const problem = problemRow ? askedProblem : '';
+    if (askedProblem && !problem) console.warn('find_resources unknown problem key:', askedProblem.slice(0, 60));
+    const urgent = need.urgent === true || problemRow?.urgent === true;
+    const amount = toAmount(need.amount);
+
     // Referral recency for least-recently-referred ordering (spec section 4).
     const refs = await get('vendor_referrals?select=vendor_ghl_record_id,referral_delivered_at,created_at&order=created_at.desc&limit=1000');
     const lastRef = new Map();
@@ -660,6 +720,17 @@ export default async function handler(req, res) {
       if (!terms.length) return 0; // parent-only request: subtypes need a distinctive word
       return allTerms.filter(covers).length / allTerms.length;
     };
+    // Other Vendor Services is free text for work with no GHL option yet (weed
+    // control, sewer camera inspection). One listed item must cover EVERY word of
+    // the request, and these partners are used only when nobody matched on a real
+    // service field (they are removed below otherwise).
+    const FILLER = new Set(['care', 'work']);
+    const otherServicesHit = (text) => {
+      const want = allTerms.filter(t => !FILLER.has(t));
+      if (!want.length) return false;
+      return String(text || '').split(/[,;\n]/).map(x => lc(x)).filter(Boolean)
+        .some(item => roleOk(item) && want.every(t => rawWords(item).some(w => wordMatch(w, t))));
+    };
     const scored = [];
     for (const v of vendors) {
       // Stopgap test exclusion: spec wants a real flag, but no is_test column
@@ -712,11 +783,12 @@ export default async function handler(req, res) {
       // Used to drop role-only matches when a sub-type matched the product asked for.
       const nonRoleTerms = terms.filter(t => !ROLE_OF[t]);
       const hitsNonRole = (vals) => vals.some(val => roleOk(val) && nonRoleTerms.some(t => rawWords(val).some(w => wordMatch(w, t))));
-      let cov = 0, viaParent = false, specific = false;
+      let cov = 0, viaParent = false, specific = false, viaOther = false;
       if (!serviceWords) svcScore = 1;                 // no service specified: any vendor
       else if (subCov > 0 && subCov >= catCov) { svcScore = 50; cov = subCov; specific = hitsNonRole(subtypeVals); }   // specialty-first
       else if (catCov > 0 && catCov >= parCov) { svcScore = 30; cov = catCov; specific = hitsNonRole(categoryVals); }
       else if (parCov > 0) { svcScore = 30; cov = parCov; viaParent = terms.length > 0; }
+      else if (otherServicesHit(v.other_vendor_services)) { svcScore = 30; cov = 1; viaOther = true; } // Chris, 2026-12-29
       else continue;                                   // spec 4b: never fall through to unfiltered
       // Ranking only: coverage dominates; specialty-vs-category is the tiebreak.
       const rankSvc = Math.round(cov * 100) + (svcScore >= 50 ? 10 : 0);
@@ -730,6 +802,10 @@ export default async function handler(req, res) {
       // 975: property-manager rental-type gate (same shape) + partner exclusions.
       if (!typeGateOk(v.rental_types, wantRentalType, RENTAL_TYPE_SYNONYMS)) continue;
       if (!exclusionGateOk(v.exclusions, callerAttrs)) continue;
+
+      const verdict = profileVerdict(profiles.get(v.ghl_record_id),
+        { problem, urgent, amount, serviceWords, propertyType: wantPropType });
+      if (!verdict.keep) continue;
 
       // Area match (reuse vendors.js logic shape).
       let geo = 0;
@@ -767,9 +843,14 @@ export default async function handler(req, res) {
       if (serviceWords) { mx += 50; earned += svcScore >= 50 ? 50 : (svcScore >= 30 ? 30 : 0); }
       mx += 20; earned += geo >= 9 ? 20 : (geo >= 7 ? 16 : (geo >= 4 ? 12 : 5));
       const score100 = Math.round(earned / mx * 100);
-      scored.push({ v, cov, viaParent, isSub: svcScore >= 50, specific, score: rankSvc + geo, last: lastRef.get(id) ?? 0, rnd: Math.random(), score100, isTest: isTestRecord(v.company_name) });
+      scored.push({ v, cov, viaParent, viaOther, tier: verdict.tier, profileClosest: verdict.closest, minNote: verdict.minNote, isSub: svcScore >= 50, specific, score: rankSvc + geo, last: lastRef.get(id) ?? 0, rnd: Math.random(), score100, isTest: isTestRecord(v.company_name) });
     }
 
+    if (scored.some(x => !x.viaOther && !x.isTest)) {
+      for (let i = scored.length - 1; i >= 0; i--) if (scored[i].viaOther) scored.splice(i, 1);
+    }
+    // An approved profile for this exact problem beats wording: these partners are
+    // exempt from the wording-based drops below.
     // A specific sub-type match (a broker tagged with the loan product asked for)
     // beats a generic parent match ("closest fit"), so drop the generic ones when
     // a specific one exists (2026-11-19, loan products).
@@ -777,15 +858,15 @@ export default async function handler(req, res) {
     // ("SBA lender" -> a broker tagged sba), a vendor that matched only on the
     // role word ("lender" -> any hard money lender) is a different kind of help.
     if (scored.some(x => x.isSub && !x.viaParent)) {
-      for (let i = scored.length - 1; i >= 0; i--) if (scored[i].viaParent) scored.splice(i, 1);
+      for (let i = scored.length - 1; i >= 0; i--) if (scored[i].viaParent && !scored[i].tier) scored.splice(i, 1);
     }
     if (scored.some(x => x.isSub && x.specific)) {
-      for (let i = scored.length - 1; i >= 0; i--) if (!scored[i].specific) scored.splice(i, 1);
+      for (let i = scored.length - 1; i >= 0; i--) if (!scored[i].specific && !scored[i].tier) scored.splice(i, 1);
     }
     // Drop weak partial matches: a vendor whose service coverage is under half of
     // the best one is a different kind of help, not a second option.
     const bestCov = scored.reduce((m, x) => Math.max(m, x.cov || 0), 0);
-    for (let i = scored.length - 1; i >= 0; i--) if (bestCov && (scored[i].cov || 0) < bestCov / 2) scored.splice(i, 1);
+    for (let i = scored.length - 1; i >= 0; i--) if (bestCov && !scored[i].tier && (scored[i].cov || 0) < bestCov / 2) scored.splice(i, 1);
     // Rank real enrolled partners strictly above TESTING fixtures (1063: card 81
     // had Insurance TESTING outrank Mariah on geo/recency). A fixture only
     // surfaces when no real partner matches the need. No-op at go-live, when
@@ -793,17 +874,20 @@ export default async function handler(req, res) {
     // Then by match score, least-recently-referred, and a random tiebreak.
     scored.sort((a, b) =>
       (a.isTest ? 1 : 0) - (b.isTest ? 1 : 0)
+      || (a.profileClosest ? 1 : 0) - (b.profileClosest ? 1 : 0) // urgent closest fits come last
+      || b.tier - a.tier                                          // core, then can help, then no profile
       || b.score - a.score || a.last - b.last || a.rnd - b.rnd);
     const outOfUtah = callerState && callerState !== 'UT';
-    const top = scored.slice(0, 2).map(({ v, score100, viaParent }) => ({
+    const top = scored.slice(0, 2).map(({ v, score100, viaParent, tier, profileClosest, minNote }) => ({
       id: v.ghl_record_id, name: v.company_name,
       description: cleanSentence(v.business_description),
       // Matched only on the parent kind (a general mortgage broker or contractor
       // for a more specific ask): Lani says "the closest fit I have".
-      cost: 'partner', booking_link: false, closest_fit: !!viaParent,
+      cost: 'partner', booking_link: false, closest_fit: profileClosest || (!!viaParent && !tier),
       match_score: score100, confidence: band(score100),
       _url: v.company_website || '',
       _phone: v.company_phone || '',
+      ...(minNote ? { minimum: minNote } : {}),
       ...(outOfUtah && isStateScoped ? { coverage_warning: `may not cover ${callerState}` } : {})
     }));
     return top.length ? mk('ok', top, outOfUtah && isStateScoped ? 'out_of_state_coverage' : '') : mk('no_match');
