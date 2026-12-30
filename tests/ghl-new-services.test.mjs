@@ -57,12 +57,21 @@ await t('GHL field list: services read, unknown dropdown reported', () => {
     { fieldKey: 'custom_objects.vendor_resources.brand_new', name: 'New', options: [{ key: 'a', label: 'A' }] },
     { fieldKey: 'custom_objects.vendor_resources.company_name', name: 'Name' }]);
   assert.equal(r.rows.length, 1); assert.equal(r.rows[0].option_label, 'Life Insurance'); assert.deepEqual(r.unknownFields, ['brand_new']); });
-const run = async (ghl) => { const calls = []; const out = await syncFieldOptions({ supabaseUrl: 'https://s', supabaseKey: 'k', ghlKey: 'g', locationId: 'l',
-  fetchImpl: async (u, o = {}) => { calls.push([o.method || 'GET', u, o.body]); return u.includes('leadconnector') ? ghl : { ok: true, status: 200 }; } }); return { out, calls }; };
-await t('never sends review_status, so a decision is not overwritten', async () => {
-  const { out, calls } = await run({ ok: true, json: async () => ({ fields: [{ fieldKey: 'x.team__vendors_partner', name: 'T', options: [{ key: 'insurance', label: 'I' }] }] }) });
-  assert.equal(out.ok, true); assert.ok(!/review_status|service_key/.test(calls[1][2])); assert.equal(calls[2][0], 'PATCH'); });
-await t('GHL error or empty list retires nothing', async () => {
-  let r = await run({ ok: false, status: 403, text: async () => 'no' }); assert.equal(r.out.ok, false); assert.equal(r.calls.length, 1);
-  r = await run({ ok: true, json: async () => ({ fields: [] }) }); assert.equal(r.out.ok, false); assert.equal(r.calls.length, 1); });
+const { readMemberOptions, MEMBER_FIELD_KEYS } = await import('../api/lib/field-options.js');
+await t('questionnaire fields read, others ignored', () => {
+  const r = readMemberOptions([{ fieldKey: 'contact.team__vendors', name: 'Team / Vendors (member)', picklistOptions: ['Life Insurance', 'Title / Closing / Escrow Officer'] }, { fieldKey: 'contact.call_reason', picklistOptions: ['x'] }]);
+  assert.deepEqual(r.map(x => x.option_key), ['life_insurance', 'title__closing__escrow_officer']); assert.equal(Object.keys(MEMBER_FIELD_KEYS).length, 9); });
+const run = async (partner, member) => { const calls = []; const out = await syncFieldOptions({ supabaseUrl: 'https://s', supabaseKey: 'k', ghlKey: 'g', locationId: 'l',
+  fetchImpl: async (u, o = {}) => { calls.push([o.method || 'GET', u, o.body]); return u.includes('object-key') ? partner : u.includes('leadconnector') ? member : { ok: true, status: 200 }; } }); return { out, writes: calls.filter(c => c[0] !== 'GET') }; };
+const good = { ok: true, json: async () => ({ fields: [{ fieldKey: 'x.team__vendors_partner', name: 'T', options: [{ key: 'insurance', label: 'I' }] }] }) };
+const goodMember = { ok: true, json: async () => ({ customFields: [{ fieldKey: 'contact.team__vendors', name: 'T', picklistOptions: ['Insurance'] }] }) };
+const denied = { ok: false, status: 403, text: async () => 'no' };
+await t('partner rows never carry review_status, so a decision is not overwritten', async () => {
+  const { out, writes } = await run(good, goodMember); assert.equal(out.ok, true); assert.equal(writes.length, 4);
+  assert.ok(!/review_status|service_key/.test(writes[0][2])); assert.ok(/"object_key":"contact"/.test(writes[2][2])); });
+await t('one side refused: the other still saves, nothing retired on the refused side', async () => {
+  const { out, writes } = await run(denied, goodMember); assert.equal(out.ok, false); assert.equal(out.member.ok, true); assert.equal(writes.length, 2);
+  assert.ok(writes.every(w => !w[1].includes('vendor_resources'))); });
+await t('empty lists retire nothing', async () => {
+  const empty = { ok: true, json: async () => ({ fields: [], customFields: [] }) }; const { writes } = await run(empty, empty); assert.equal(writes.length, 0); });
 console.log(failed ? `\n${failed} FAILED` : '\nall passed'); process.exit(failed ? 1 : 0);
